@@ -24,6 +24,7 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm test
       - run: npm run build
 
   android:
@@ -50,7 +51,7 @@ jobs:
       - run: npm run build
       - run: chmod +x gradlew
         working-directory: android
-      - run: ./gradlew assembleDebug --no-daemon
+      - run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
         working-directory: android
       # Without this the APK is built and thrown away, which makes CI a
       # compile check and nothing else. Keeping it means a run page is also
