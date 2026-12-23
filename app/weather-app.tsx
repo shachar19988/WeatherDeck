@@ -1,5 +1,12 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
+import { Icon } from './icons';
+import type { IconName } from './icons';
+import { bindingFailure, explain, failures, isMissing, suitsLimits, unchecked } from './rules';
+import type { Conditions, Limits } from './rules';
+import { Scene, WindDial } from './scene';
+import { isOffshore, SHORE_SECTORS } from './shore';
+import type { ShoreMask } from './shore';
 
 type Location = { name: string; country: string; latitude: number; longitude: number };
 type Series = (number | null)[];
@@ -63,9 +70,7 @@ const WIND_AGREEMENT_KEYS = ['wind_speed_10m' + SPREAD_SUFFIX, 'wind_speed_10m' 
 
 const OFFSHORE_KEY = 'offshore';
 const SHORE_PREFIX = 'weatherdeck:shore:';
-const SHORE_SECTORS = 16;
 const SHORE_RINGS_KM = [5, 12];
-type ShoreMask = { sectors: boolean[]; water: boolean };
 /**
  * Waves do not come from the six weather models in the picker — they come from
  * wave models, and until now from exactly one of them, so the sea was the one
@@ -104,17 +109,17 @@ const MODEL_ROW_PREFIX = 'model:';
  * means the same thing wherever it appears.
  *
  * Every band's ink was checked against its own fill rather than picked by eye —
- * worst case 4.86:1, which matters on a phone in direct sun as much as anywhere.
+ * worst case 5.45:1, which matters on a phone in direct sun as much as anywhere.
  * Each cell prints its number too, so colour is never the only channel.
  */
 const SEVERITY = [
-  { fill: '#0a6e3a', ink: '#ffffff' },
-  { fill: '#2f9412', ink: '#12100a' },
-  { fill: '#8ab800', ink: '#12100a' },
-  { fill: '#f0c000', ink: '#12100a' },
-  { fill: '#f28a00', ink: '#12100a' },
-  { fill: '#e2551c', ink: '#12100a' },
-  { fill: '#c81e1e', ink: '#ffffff' },
+  { fill: '#0f6f55', ink: '#ffffff' },
+  { fill: '#3d9a4c', ink: '#06140c' },
+  { fill: '#a3bf36', ink: '#12140a' },
+  { fill: '#f2c53d', ink: '#171204' },
+  { fill: '#f2953a', ink: '#1a0e03' },
+  { fill: '#e8623a', ink: '#1a0703' },
+  { fill: '#bf2540', ink: '#ffffff' },
 ];
 function banded(limits: number[]) {
   return limits.map((limit, index) => ({ limit, ...SEVERITY[index] }));
@@ -144,18 +149,19 @@ function windTone(value: number) {
 }
 
 /**
- * Temperature reads cool to warm. It never enters the wind ramp's green, and it
- * is a different row, so the two scales do not compete. Every band's ink was
- * checked against its own fill; worst case 5.20:1.
+ * Temperature reads cool to warm, as a tint rather than a fill. It used to be
+ * painted as loudly as the wind, so on a mild day the brightest thing in the
+ * table was a yellow band saying the water was 21°. Full colour is now kept for
+ * the readings that can end a session.
  */
 const TEMP_SCALE = [
-  { limit: 8, fill: '#2a6fb0', ink: '#ffffff' },
-  { limit: 14, fill: '#3f93b8', ink: '#12100a' },
-  { limit: 19, fill: '#4aa596', ink: '#12100a' },
-  { limit: 24, fill: '#c9a72e', ink: '#12100a' },
-  { limit: 29, fill: '#e08a2c', ink: '#12100a' },
-  { limit: 34, fill: '#dd5f28', ink: '#12100a' },
-  { limit: Infinity, fill: '#c8332a', ink: '#ffffff' },
+  { limit: 8, tint: '#4f9be0' },
+  { limit: 14, tint: '#4fb3d6' },
+  { limit: 19, tint: '#58c2ab' },
+  { limit: 24, tint: '#c9bd5a' },
+  { limit: 29, tint: '#eda646' },
+  { limit: 34, tint: '#f07f45' },
+  { limit: Infinity, tint: '#ea5a52' },
 ];
 function tempTone(value: number) {
   return TEMP_SCALE.find(band => value < band.limit) ?? TEMP_SCALE[TEMP_SCALE.length - 1];
@@ -195,6 +201,10 @@ const FAVORITES_KEY = 'weatherdeck:favorites';
 const WIND_ALERT_KEY = 'weatherdeck:wind-alert';
 // Read by the Android wrapper so the home-screen widget follows the same place.
 const LOCATION_KEY = 'weatherdeck:location';
+const MODEL_KEY = 'weatherdeck:model';
+// Which models the planned sessions are judged by, spelled the way the API
+// spells them. Read by Android so a notification and the planner agree.
+const WATCH_KEY = 'weatherdeck:watch';
 const REFRESH_MS = 30 * 60 * 1000;
 // Open-Meteo's free tier is rate limited and every load costs six requests, so
 // incidental refreshes (window focus) are throttled to this interval.
@@ -317,18 +327,6 @@ const NOTIFY_STATE_KEY = 'weatherdeck:notify';
 const LEGACY_PLAN_KEY = 'weatherdeck:plan';
 const MIN_WINDOW_HOURS = 2;
 
-type Conditions = {
-  wind: number | null;
-  gust: number | null;
-  wave: number | null;
-  period: number | null;
-  offshore: boolean;
-  daylight: boolean;
-  water: number | null;
-  swell: number | null;
-  swellPeriod: number | null;
-  windWave: number | null;
-};
 /** A value at the precision it is printed at, so badges agree with the numbers. */
 function shown(value: number | null, digits: number) {
   return value === null ? null : Number(value.toFixed(digits));
@@ -387,51 +385,9 @@ function clauses(...parts: (string | null)[]) {
 }
 
 type Spell = { start: number; end: number; hours: number; wind: number | null; wave: number | null;
-  period: number | null; water: number | null; swell: number | null; swellPeriod: number | null };
-/**
- * Thresholds as plain numbers rather than as code, so the same set can be handed
- * to the Android side for the planned-day check without reimplementing any of
- * the rules in Java. One definition, two readers.
- */
-type Limits = {
-  waveMin?: number;
-  waveMax?: number;
-  /*
-   * Total wave height answers "how much water is moving", which is the right
-   * question for a flat-water paddle or a boat full of guests. It is the wrong
-   * question for surfing one: 1.2 m of clean groundswell at 8 s is a session
-   * and 1.2 m of local wind chop at 4 s is a washing machine, and until now
-   * this app could not tell the two apart.
-   */
-  swellMin?: number;
-  swellMax?: number;
-  swellPeriodMin?: number;
-  windWaveMax?: number;
-  windMin?: number;
-  windMax?: number;
-  gustMax?: number;
-  periodMin?: number;
-  waterMin?: number;
-  daylight?: boolean;
-  noOffshore?: boolean;
-};
-function suitsLimits(at: Conditions, limits: Limits) {
-  if (limits.daylight && !at.daylight) return false;
-  if (limits.noOffshore && at.offshore) return false;
-  if (limits.waveMin !== undefined && (at.wave === null || at.wave < limits.waveMin)) return false;
-  if (limits.waveMax !== undefined && (at.wave === null || at.wave >= limits.waveMax)) return false;
-  if (limits.swellMin !== undefined && (at.swell === null || at.swell < limits.swellMin)) return false;
-  if (limits.swellMax !== undefined && (at.swell === null || at.swell >= limits.swellMax)) return false;
-  if (limits.swellPeriodMin !== undefined && (at.swellPeriod ?? 0) < limits.swellPeriodMin) return false;
-  if (limits.windWaveMax !== undefined && (at.windWave ?? 0) >= limits.windWaveMax) return false;
-  if (limits.windMin !== undefined && (at.wind === null || at.wind < limits.windMin)) return false;
-  if (limits.windMax !== undefined && (at.wind === null || at.wind > limits.windMax)) return false;
-  if (limits.gustMax !== undefined && (at.gust ?? 0) >= limits.gustMax) return false;
-  if (limits.periodMin !== undefined && (at.period ?? 0) < limits.periodMin) return false;
-  if (limits.waterMin !== undefined && (at.water ?? -99) < limits.waterMin) return false;
-  return true;
-}
-
+  period: number | null; water: number | null; swell: number | null; swellPeriod: number | null;
+  /** The rule that stops it carrying on, or null when it runs off the end of the forecast. */
+  ends: string | null };
 type Profile = {
   key: string;
   label: string;
@@ -650,6 +606,11 @@ type Session = {
    * into range instead of quietly starting to track it.
    */
   hadForecast: boolean;
+  /**
+   * Where it is. Without this a trip planned in Haifa was judged by whatever
+   * spot happened to be on screen, and alerted on it too.
+   */
+  place: Location;
 };
 
 /** Open-Meteo timestamps are "2026-09-04T09:00" in the location's own clock. */
@@ -672,8 +633,10 @@ function indexAtHour(data: Forecast | null, date: string, time: string | null) {
 function stamped(session: Session, profiles: Profile[]): Session {
   const profile = profiles.find(entry => entry.key === session.profile);
   const known = session.hadForecast ?? true;
-  if (!profile) return { ...session, hadForecast: known };
-  return { ...session, label: profile.label, limits: profile.limits, hadForecast: known };
+  // Sessions saved before they carried a place belonged to the spot in use.
+  const place = isLocation(session.place) ? session.place : loadLocation();
+  if (!profile) return { ...session, place, hadForecast: known };
+  return { ...session, place, label: profile.label, limits: profile.limits, hadForecast: known };
 }
 
 /**
@@ -725,6 +688,7 @@ function readSessions(profiles: Profile[]): Session[] {
       wind: old.wind ?? null,
       wave: old.wave ?? null,
       hadForecast: true,
+      place: loadLocation(),
     }];
     // Written out straight away rather than left in memory: the Android watcher
     // reads storage, so a migration that never lands there is a trip that
@@ -735,23 +699,78 @@ function readSessions(profiles: Profile[]): Session[] {
 }
 
 /**
- * How far apart the models were across a day, which is a different question
- * from what they averaged to. A mean of 0.7 m built from 0.5 and 0.9 is not the
- * same forecast as one built from 0.68 and 0.72, and for a day already in the
- * diary the difference is whether to wait before cancelling.
+ * How far to trust a stretch of hours, in one of four states.
+ *
+ * "The models disagree" and "there was nothing to compare" both used to come
+ * out as silence, or worse as the same shrug. They call for opposite things:
+ * the first says wait and look again, the second says nobody knows yet. So a
+ * split needs at least two models that answered, and a lone model is reported
+ * as exactly that rather than as agreement.
  */
-function agreementOn(data: Forecast | null, date: string) {
-  const indexes = indexesForDate(data, date);
-  const worst = (key: string) => {
-    const values = indexes.map(index => reading(data, key + SPREAD_SUFFIX, index)).filter((v): v is number => v !== null);
+type Agreement = { state: 'agree' | 'split' | 'single' | 'none'; text: string };
+function agreementOver(data: Forecast | null, indexes: number[]): Agreement {
+  const most = (key: string) => {
+    const values = indexes.map(index => reading(data, key, index)).filter((v): v is number => v !== null);
     return values.length ? Math.max(...values) : null;
   };
-  const wave = worst('wave_height');
-  const wind = worst('wind_speed_10m');
-  return {
-    wave, wind,
-    split: (wave !== null && wave >= SPLIT_WAVE_M) || (wind !== null && wind >= SPLIT_WIND_KT),
+  const wind = most('wind_speed_10m' + SPREAD_SUFFIX);
+  const wave = most('wave_height' + SPREAD_SUFFIX);
+  const windModels = most('wind_speed_10m' + COUNT_SUFFIX) ?? 0;
+  const waveModels = most('wave_height' + COUNT_SUFFIX) ?? 0;
+  const split = clauses(
+    wind !== null && wind >= SPLIT_WIND_KT ? `wind by ${wind.toFixed(0)} kt` : null,
+    wave !== null && wave >= SPLIT_WAVE_M ? `sea by ${wave.toFixed(1)} m` : null,
+  );
+  if (split) return { state: 'split', text: `Models disagree on ${split}` };
+  if (windModels >= 2) {
+    // The sea is only mentioned when it is the odd one out, and only where
+    // there is a sea at all.
+    const lone = waveModels === 1 ? ', one for the sea' : '';
+    return { state: 'agree', text: `${windModels} models agree${lone}` };
+  }
+  if (windModels === 1) return { state: 'single', text: 'Only one model reaches this far, nothing to compare it with' };
+  return most('wind_speed_10m') === null
+    ? { state: 'none', text: 'No model reaches this far yet' }
+    : { state: 'single', text: 'Long-range average only, too early to compare models' };
+}
+const AGREEMENT_ICON: Record<Agreement['state'], IconName> = { agree: 'check', split: 'split', single: 'gap', none: 'gap' };
+function AgreementNote({ agreement }: { agreement: Agreement }) {
+  return <span className={`agree-note ${agreement.state}`}><Icon name={AGREEMENT_ICON[agreement.state]} size={14} />{agreement.text}</span>;
+}
+
+/**
+ * Why a window works, as the worst it gets against the number it had to beat.
+ *
+ * Averages flatter a window: seven easy hours hide the one at the limit. These
+ * are the extremes, so "wind up to 9 kt of 10" says how much room is left.
+ */
+function evidence(data: Forecast | null, spell: Spell, limits: Limits): string[] {
+  const hours: Conditions[] = [];
+  for (let index = spell.start; index <= spell.end; index += 1) hours.push(conditionsAt(data, index));
+  const span = (pick: (at: Conditions) => number | null) => {
+    const values = hours.map(pick).filter((v): v is number => v !== null);
+    return values.length ? { low: Math.min(...values), high: Math.max(...values) } : null;
   };
+  const range = (seen: { low: number; high: number } | null, digits: number, unit: string, min?: number, max?: number, name = '') => {
+    if (!seen || (min === undefined && max === undefined)) return null;
+    const low = seen.low.toFixed(digits);
+    const high = seen.high.toFixed(digits);
+    const rule = min !== undefined && max !== undefined ? `${min}\u2013${Number(max.toFixed(1))}` : max !== undefined ? `max ${max}` : `min ${min}`;
+    return `${name} ${low === high ? high : `${low}\u2013${high}`} ${unit} (${rule})`;
+  };
+  const skipped = [...new Set(hours.flatMap(at => unchecked(at, limits)))];
+  return [
+    range(span(at => at.wind), 0, 'kt', limits.windMin, limits.windMax, 'Wind'),
+    range(span(at => at.gust), 0, 'kt', undefined, limits.gustMax, 'Gusts'),
+    range(span(at => at.wave), 1, 'm', limits.waveMin, limits.waveMax, 'Sea'),
+    range(span(at => at.swell), 1, 'm', limits.swellMin, limits.swellMax, 'Swell'),
+    range(span(at => at.swellPeriod), 0, 's', limits.swellPeriodMin, undefined, 'Period'),
+    range(span(at => at.windWave), 1, 'm', undefined, limits.windWaveMax, 'Chop'),
+    range(span(at => at.water), 0, '°C', limits.waterMin, undefined, 'Water'),
+    // Said out loud when the coastline could not be read: silence would pass for safe.
+    limits.noOffshore ? (data?.hourly[OFFSHORE_KEY] ? 'No offshore wind' : 'Offshore wind not checked') : null,
+    skipped.length ? `${skipped.join(' and ')} not published` : null,
+  ].filter((part): part is string => part !== null);
 }
 
 /**
@@ -814,52 +833,12 @@ function firstTurned(sessions: Session[], data: Forecast | null, profiles: Profi
  * the one worth knowing.
  */
 function bindingReason(data: Forecast | null, date: string, profile: Profile) {
-  const indexes = indexesForDate(data, date);
-  if (!indexes.length) return null;
-  const limits = profile.limits;
-  const tally = new Map<string, { count: number; worst: number }>();
-  const note = (key: string, value: number | null) => {
-    const seen = tally.get(key) ?? { count: 0, worst: value ?? 0 };
-    tally.set(key, { count: seen.count + 1, worst: Math.max(seen.worst, value ?? 0) });
-  };
+  const failure = dayFailure(data, date, profile);
+  return failure ? explain(failure, profile.limits) : null;
+}
 
-  for (const index of indexes) {
-    const at = conditionsAt(data, index);
-    if (suitsLimits(at, limits)) return null; // Something fits; nothing is binding.
-    if (limits.daylight && !at.daylight) note('dark', null);
-    if (limits.noOffshore && at.offshore) note('offshore', null);
-    if (limits.windMax !== undefined && at.wind !== null && at.wind > limits.windMax) note('wind', at.wind);
-    if (limits.windMin !== undefined && at.wind !== null && at.wind < limits.windMin) note('calm', at.wind);
-    if (limits.gustMax !== undefined && (at.gust ?? 0) >= limits.gustMax) note('gust', at.gust);
-    if (limits.waveMax !== undefined && at.wave !== null && at.wave >= limits.waveMax) note('sea', at.wave);
-    if (limits.waveMin !== undefined && at.wave !== null && at.wave < limits.waveMin) note('flat', at.wave);
-    if (limits.swellMax !== undefined && at.swell !== null && at.swell >= limits.swellMax) note('swell', at.swell);
-    if (limits.swellMin !== undefined && at.swell !== null && at.swell < limits.swellMin) note('no swell', at.swell);
-    if (limits.swellPeriodMin !== undefined && (at.swellPeriod ?? 0) < limits.swellPeriodMin) note('short period', at.swellPeriod);
-    if (limits.windWaveMax !== undefined && (at.windWave ?? 0) >= limits.windWaveMax) note('chop', at.windWave);
-    if (limits.waterMin !== undefined && (at.water ?? -99) < limits.waterMin) note('cold water', at.water);
-  }
-
-  let top: { key: string; count: number; worst: number } | null = null;
-  for (const [key, seen] of tally) {
-    if (!top || seen.count > top.count) top = { key, ...seen };
-  }
-  if (!top) return null;
-  switch (top.key) {
-    case 'dark': return 'dark';
-    case 'offshore': return 'offshore wind';
-    case 'wind': return `wind to ${top.worst.toFixed(0)} kt`;
-    case 'calm': return 'too little wind';
-    case 'gust': return `gusts to ${top.worst.toFixed(0)} kt`;
-    case 'sea': return `sea to ${top.worst.toFixed(1)} m`;
-    case 'flat': return 'sea too flat';
-    case 'swell': return `swell to ${top.worst.toFixed(1)} m`;
-    case 'no swell': return 'not enough swell';
-    case 'short period': return 'swell too short';
-    case 'chop': return `chop to ${top.worst.toFixed(1)} m`;
-    case 'cold water': return 'water too cold';
-    default: return null;
-  }
+function dayFailure(data: Forecast | null, date: string, profile: Profile) {
+  return bindingFailure(indexesForDate(data, date).map(index => conditionsAt(data, index)), profile.limits);
 }
 
 /**
@@ -934,25 +913,10 @@ function breezeOn(data: Forecast | null, date: string, shore: ShoreMask | null) 
  * reading that the app has it wrong — especially when the day chip above shows
  * a wind the hour does not have. Naming the constraint settles it either way.
  */
-function hourReason(data: Forecast | null, date: string, time: string, limits: Limits) {
+function hourFailure(data: Forecast | null, date: string, time: string, limits: Limits) {
   const at = indexAtHour(data, date, time);
   if (at === null) return null;
-  const now = conditionsAt(data, at);
-  if (suitsLimits(now, limits)) return null;
-  if (limits.daylight && !now.daylight) return 'dark';
-  if (limits.noOffshore && now.offshore) return 'offshore wind';
-  if (limits.windMin !== undefined && (now.wind === null || now.wind < limits.windMin)) {
-    return now.wind === null ? 'no wind reading' : `under the ${limits.windMin} kt minimum`;
-  }
-  if (limits.windMax !== undefined && now.wind !== null && now.wind > limits.windMax) return `over the ${limits.windMax} kt maximum`;
-  if (limits.gustMax !== undefined && (now.gust ?? 0) >= limits.gustMax) return `gusts over ${limits.gustMax} kt`;
-  if (limits.waveMax !== undefined && now.wave !== null && now.wave >= limits.waveMax) return `sea over ${limits.waveMax} m`;
-  if (limits.waveMin !== undefined && (now.wave === null || now.wave < limits.waveMin)) return 'sea too flat';
-  if (limits.swellMin !== undefined && (now.swell === null || now.swell < limits.swellMin)) return 'not enough swell';
-  if (limits.swellPeriodMin !== undefined && (now.swellPeriod ?? 0) < limits.swellPeriodMin) return 'swell too short';
-  if (limits.windWaveMax !== undefined && (now.windWave ?? 0) >= limits.windWaveMax) return 'too much chop';
-  if (limits.waterMin !== undefined && (now.water ?? -99) < limits.waterMin) return 'water too cold';
-  return null;
+  return failures(conditionsAt(data, at), limits)[0] ?? null;
 }
 
 /** off | worse | better | holding, from the day count and the named hour. */
@@ -985,6 +949,34 @@ function stateHeadline(session: Session, now: ReturnType<typeof sessionReading>,
   };
 }
 
+/** One session, in the handful of phrases both the card and the diary print. */
+function describeSession(data: Forecast | null, session: Session, now: ReturnType<typeof sessionReading>, state: string, profiles: Profile[]) {
+  const profile = profiles.find(entry => entry.key === session.profile);
+  const day = dayLabel(session.date);
+  const failure = state !== 'off' || !profile ? null
+    : session.time
+      ? hourFailure(data, session.date, session.time, profile.limits)
+      : dayFailure(data, session.date, profile);
+  // A gap in the forecast is not bad weather, so it does not get to say the trip is off.
+  const unsure = isMissing(failure);
+  const { lead, aside } = unsure ? { lead: 'Can’t be checked', aside: null } : stateHeadline(session, now, state);
+  const wave = session.time ? now.waveAtHour : now.wave;
+  const wind = session.time ? now.windAtHour : now.wind;
+  return {
+    head: `${session.label} · ${day.dow} ${day.date}${session.time ? ` · ${session.time}` : ''}`,
+    lead,
+    aside,
+    readings: clauses(
+      wind === null ? null : `wind ${wind.toFixed(0)} kt`,
+      wave === null ? null : `sea ${wave.toFixed(1)} m`,
+    ),
+    // The named hour's own reason first: when the day around it is fine, the
+    // day-level answer would be blank and the card would look simply wrong.
+    why: failure && profile ? explain(failure, profile.limits) : null,
+    tone: unsure ? 'unsure' : state,
+  };
+}
+
 function meanOver(data: Forecast | null, key: string, from: number, to: number) {
   const values: number[] = [];
   for (let index = from; index <= to; index += 1) {
@@ -994,13 +986,19 @@ function meanOver(data: Forecast | null, key: string, from: number, to: number) 
   return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
 }
 
+function endsBecause(data: Forecast | null, index: number, limits: Limits) {
+  if (index >= (data?.hourly?.time?.length ?? 0)) return null;
+  const [first] = failures(conditionsAt(data, index), limits);
+  return first ? explain(first, limits) : null;
+}
+
 /**
  * Unbroken runs of suitable hours from now on, longest first — the question
  * actually being asked is not "is 14:00 any good" but "when can I go", and the
  * answer is more useful with an alternative attached. Ties go to the earlier
  * run, because a window today beats the same window on Thursday.
  */
-function bestWindows(data: Forecast | null, from: number, count: number): Spell[] {
+function bestWindows(data: Forecast | null, from: number, count: number, limits: Limits): Spell[] {
   const times = data?.hourly?.time || [];
   const runs: Spell[] = [];
   let runStart = -1;
@@ -1021,6 +1019,7 @@ function bestWindows(data: Forecast | null, from: number, count: number): Spell[
           water: meanOver(data, 'sea_surface_temperature', runStart, end),
           swell: meanOver(data, 'swell_wave_height', runStart, end),
           swellPeriod: meanOver(data, 'swell_wave_period', runStart, end),
+          ends: endsBecause(data, index, limits),
         });
       }
       runStart = -1;
@@ -1048,11 +1047,33 @@ function nowIndexFor(data: Forecast | null) {
   const index = times.findIndex(time => toUtcMs(time) >= target);
   return index < 0 ? times.length - 1 : index;
 }
+/**
+ * Where the sun is between rising and setting, read from the published daylight
+ * flags. After dark the same track carries the moon.
+ */
+function sunTrack(data: Forecast | null, index: number): { phase: 'day' | 'dusk' | 'night'; at: number | null } {
+  const lit = reading(data, 'is_day', index);
+  if (lit === null) return { phase: 'day', at: null };
+  const count = data?.hourly?.time?.length ?? 0;
+  let from = index;
+  let to = index;
+  while (from > 0 && reading(data, 'is_day', from - 1) === lit) from -= 1;
+  while (to < count - 1 && reading(data, 'is_day', to + 1) === lit) to += 1;
+  const at = to > from ? (index - from) / (to - from) : 0.5;
+  // The series starts at midnight, so tonight's small hours have no true start.
+  if (lit === 0) return { phase: 'night', at: from === 0 ? 0.5 + at / 2 : at };
+  return { phase: at < 0.08 || at > 0.92 ? 'dusk' : 'day', at };
+}
 function localDateAt(data: Forecast | null) {
   return new Date(Date.now() + (data?.utc_offset_seconds ?? 0) * 1000).toISOString().slice(0, 10);
 }
+/** A reading at 16:00 covers the hour that follows it, so a window ending there closes at 17:00. */
+function closingHour(iso?: string) {
+  if (!iso) return '--:--';
+  return `${String(Number(iso.slice(11, 13)) + 1).padStart(2, '0')}:00`;
+}
 function formatHour(iso?: string) { return iso?.slice(11, 16) || '--:--'; }
-function clockLabel(ms: number) { return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+function clockLabel(ms: number) { return new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); }
 // Date-only ISO strings parse as UTC midnight, which renders as the previous day
 // for anyone west of Greenwich — build the date in local time instead.
 function dayLabel(iso: string) {
@@ -1072,6 +1093,14 @@ function cardinal(deg: number | null) {
   if (deg === null) return '—';
   const labels = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   return labels[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
+}
+/** The day in one picture, from its mean cloud and total rain. */
+function skyIcon(cloud: number | null, rain: number | null): { icon: IconName; label: string } {
+  if (rain !== null && rain >= 0.5) return { icon: 'rainy', label: 'rain' };
+  if (cloud === null) return { icon: 'gap', label: 'sky not published' };
+  if (cloud > 70) return { icon: 'cloudy', label: 'overcast' };
+  if (cloud > 30) return { icon: 'partly', label: 'partly cloudy' };
+  return { icon: 'sunny', label: 'clear' };
 }
 function weatherLabel(cloud: number | null, rain: number | null) {
   if (cloud === null && rain === null) return 'No current reading';
@@ -1133,6 +1162,18 @@ function loadFavorites(): Location[] {
     return clean.length ? clean : [DEFAULT_LOCATION];
   } catch { return [DEFAULT_LOCATION]; }
 }
+/** The spot last looked at. The app used to open on Haifa every time, and moved the widget there too. */
+function loadLocation(): Location {
+  try {
+    const parsed: unknown = JSON.parse(readStorage(LOCATION_KEY) || 'null');
+    return isLocation(parsed) ? parsed : DEFAULT_LOCATION;
+  } catch { return DEFAULT_LOCATION; }
+}
+function loadModel(): ActiveModel {
+  const saved = readStorage(MODEL_KEY);
+  return saved === 'MEAN' || MODEL_KEYS.includes(saved as ModelKey) ? saved as ActiveModel : 'ECMWF';
+}
+function samePlace(a: Location, b: Location) { return cacheKey(a) === cacheKey(b); }
 function loadWindAlert() {
   const value = Number(readStorage(WIND_ALERT_KEY));
   return Number.isFinite(value) && value >= 5 && value <= 40 ? value : 15;
@@ -1276,9 +1317,6 @@ function destination(latitude: number, longitude: number, bearing: number, km: n
   );
   return [(nextLat * 180) / Math.PI, (nextLon * 180) / Math.PI] as const;
 }
-function sectorOf(bearing: number) {
-  return Math.round((((bearing % 360) + 360) % 360) / (360 / SHORE_SECTORS)) % SHORE_SECTORS;
-}
 function shoreKey(location: Location) {
   return `${SHORE_PREFIX}${location.latitude.toFixed(2)},${location.longitude.toFixed(2)}`;
 }
@@ -1315,23 +1353,6 @@ async function fetchShore(location: Location, signal: AbortSignal): Promise<Shor
   return { sectors, water: sectors.some(Boolean) };
 }
 
-/**
- * wind_direction_10m is the direction the wind blows *from*. Offshore means it
- * arrives over land and leaves over water — the case that carries a paddler out
- * to sea faster than they can come back.
- */
-function isOffshore(mask: ShoreMask | null, windFrom: number | null) {
-  if (!mask?.water || windFrom === null) return false;
-  const from = sectorOf(windFrom);
-  const before = (from + SHORE_SECTORS - 1) % SHORE_SECTORS;
-  const after = (from + 1) % SHORE_SECTORS;
-  // Requiring a neighbouring sector to agree keeps a wind sitting on a sector
-  // boundary from flipping the warning on and off between runs, and keeps a lone
-  // land cell in open water from raising one at all. A warning that cries wolf
-  // is worse than no warning.
-  const fromLand = !mask.sectors[from] && (!mask.sectors[before] || !mask.sectors[after]);
-  return fromLand && mask.sectors[sectorOf(windFrom + 180)];
-}
 function withOffshore(base: Forecast | null, mask: ShoreMask | null): Forecast | null {
   if (!base) return null;
   if (!mask?.water) return base;
@@ -1351,8 +1372,8 @@ async function fetchJson<T>(url: string, signal: AbortSignal): Promise<T | null>
 /* ---------- app ---------- */
 
 export default function WeatherApp() {
-  const [location, setLocation] = useState<Location>(DEFAULT_LOCATION);
-  const [activeModel, setActiveModel] = useState<ActiveModel>('ECMWF');
+  const [location, setLocation] = useState<Location>(loadLocation);
+  const [activeModel, setActiveModel] = useState<ActiveModel>(loadModel);
   const [activeView, setActiveView] = useState<ViewKey>('Forecast');
   const [forecasts, setForecasts] = useState<Partial<Record<ModelKey, Forecast>>>({});
   const [extended, setExtended] = useState<Forecast | null>(null);
@@ -1370,6 +1391,8 @@ export default function WeatherApp() {
   const [notifyState, setNotifyState] = useState<string>(() => (typeof Notification === 'undefined' ? 'unsupported' : Notification.permission));
   const [gpsError, setGpsError] = useState('');
   const [selectedDay, setSelectedDay] = useState(0);
+  // Bumped on every tap, so tapping the lit day still brings the table back to it.
+  const [jump, setJump] = useState<{ date: string } | null>(null);
   const [compareModels, setCompareModels] = useState(false);
   const [now, setNow] = useState(0);
   const [shore, setShore] = useState<ShoreMask | null>(null);
@@ -1387,7 +1410,9 @@ export default function WeatherApp() {
   const searchInput = useRef<HTMLInputElement | null>(null);
   const request = useRef<AbortController | null>(null);
   const lastLoadAt = useRef(0);
+  const shownFor = useRef('');
   const notified = useRef('');
+  const dayStrip = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const tick = () => setNow(Date.now());
@@ -1416,10 +1441,18 @@ export default function WeatherApp() {
     writeStorage(LOCATION_KEY, JSON.stringify(location));
   }, [location]);
 
+  useEffect(() => {
+    writeStorage(MODEL_KEY, activeModel);
+    const models = activeModel === 'MEAN' ? MODEL_KEYS : [activeModel];
+    writeStorage(WATCH_KEY, JSON.stringify({ models: models.map(key => MODEL_IDS[key]) }));
+  }, [activeModel]);
+
   // The coastline does not move, so this runs once per spot and is then cached.
   useEffect(() => {
     const controller = new AbortController();
     void Promise.resolve().then(async () => {
+      // The previous spot's coastline must not judge this one while it loads.
+      setShore(null);
       const cached = readStorage(shoreKey(location));
       if (cached) {
         try {
@@ -1440,11 +1473,20 @@ export default function WeatherApp() {
 
   const load = useCallback(async (signal: AbortSignal) => {
     setBusy(true);
+    // The last copy goes up at once and the fresh one replaces it. Opening the
+    // app used to mean a screen of dashes for as long as ten requests took, and
+    // changing spot left the old place's weather under the new place's name.
+    if (shownFor.current !== cacheKey(location)) {
+      shownFor.current = cacheKey(location);
+      const saved = readCache(location);
+      setForecasts(saved?.forecasts ?? {}); setMarine(saved?.marine ?? null); setExtended(saved?.extended ?? null);
+      setUpdatedAt(saved?.savedAt ?? null); setSource(saved ? 'cache' : 'none');
+    }
     const base = `latitude=${location.latitude}&longitude=${location.longitude}&hourly=${WEATHER_VARS}&forecast_days=16&timezone=auto&wind_speed_unit=kn`;
     const [models, baseMarine, waveModels, nextExtended] = await Promise.all([
       Promise.all(MODEL_KEYS.map(key => fetchJson<Forecast>(`https://api.open-meteo.com/v1/forecast?${base}&models=${MODEL_IDS[key]}`, signal))),
-      fetchJson<Forecast>(`https://marine-api.open-meteo.com/v1/marine?latitude=${location.latitude}&longitude=${location.longitude}&hourly=${MARINE_VARS}&forecast_days=10&timezone=auto`, signal),
-      fetchJson<Forecast>(`https://marine-api.open-meteo.com/v1/marine?latitude=${location.latitude}&longitude=${location.longitude}&hourly=${WAVE_ENSEMBLE_KEYS.join(',')}&forecast_days=10&timezone=auto&models=${WAVE_MODELS}`, signal),
+      fetchJson<Forecast>(`https://marine-api.open-meteo.com/v1/marine?latitude=${location.latitude}&longitude=${location.longitude}&hourly=${MARINE_VARS}&forecast_days=16&timezone=auto`, signal),
+      fetchJson<Forecast>(`https://marine-api.open-meteo.com/v1/marine?latitude=${location.latitude}&longitude=${location.longitude}&hourly=${WAVE_ENSEMBLE_KEYS.join(',')}&forecast_days=16&timezone=auto&models=${WAVE_MODELS}`, signal),
       fetchJson<Forecast>(`https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${location.latitude}&longitude=${location.longitude}&hourly=${LONG_RANGE_VARS}&forecast_days=21&timezone=auto&wind_speed_unit=kn&models=ncep_gefs05_ensemble_mean`, signal),
     ]);
     if (signal.aborted) return;
@@ -1532,6 +1574,20 @@ export default function WeatherApp() {
     return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = previous; };
   }, [searchOpen, settingsOpen, planOpen]);
 
+  // Android's back gesture: close what is open, then come back to the forecast.
+  // Cancelling the event is how the wrapper learns there was something to do.
+  useEffect(() => {
+    const onBack = (event: Event) => {
+      if (searchOpen || settingsOpen || planOpen) {
+        setSearchOpen(false); setSettingsOpen(false); setPlanOpen(false);
+      } else if (activeView !== 'Forecast') setActiveView('Forecast');
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener('weatherdeck:back', onBack);
+    return () => window.removeEventListener('weatherdeck:back', onBack);
+  }, [searchOpen, settingsOpen, planOpen, activeView]);
+
   const consensus = useMemo(() => buildConsensus(forecasts), [forecasts]);
   const current = activeModel === 'MEAN' ? consensus : (forecasts[activeModel] || null);
   const anyModelLoaded = Object.keys(forecasts).length > 0;
@@ -1556,27 +1612,8 @@ export default function WeatherApp() {
   // stop. Availability therefore has to be decided on the values themselves.
   const usingExtended = Boolean(selectedDate && !coversDate(current, selectedDate) && coversDate(extended, selectedDate));
   const forecastData = usingExtended ? extended : current;
-  const dataNowIndex = useMemo(() => nowIndexFor(forecastData), [forecastData]);
-  const forecastIndexes = useMemo(() => daySlots(forecastData, selectedDate, dataNowIndex), [forecastData, selectedDate, dataNowIndex]);
 
-  const representativeIndex = forecastIndexes[Math.min(4, forecastIndexes.length - 1)] ?? 0;
-  const spreadTemp = usingExtended ? reading(extended, 'temperature_2m_spread', representativeIndex) : null;
-  const spreadWind = usingExtended ? reading(extended, 'wind_speed_10m_spread', representativeIndex) : null;
-  const meanSpread = activeModel === 'MEAN' ? reading(current, 'wind_speed_10m' + SPREAD_SUFFIX, representativeIndex) : null;
-  const meanCount = activeModel === 'MEAN' ? reading(current, 'wind_speed_10m' + COUNT_SUFFIX, representativeIndex) : null;
-  const sourceDetail = usingExtended
-    ? `GEFS ensemble mean${spreadTemp !== null ? ` · ±${spreadTemp.toFixed(1)}°C` : ''}${spreadWind !== null ? ` · wind ±${spreadWind.toFixed(1)} kt` : ''}`
-    : activeModel === 'MEAN'
-      ? current
-        ? `Mean of ${meanCount ?? consensus?.members ?? 0} models${meanSpread !== null ? ` · wind spread ${meanSpread.toFixed(1)} kt` : ''}`
-        : 'At least two models are needed for a mean'
-      : current ? `${activeModel} operational model` : `${activeModel} returned no data`;
   const modelSubject = activeModel === 'MEAN' ? 'The model mean' : activeModel;
-  // The badge beside this already names the model, so for a single operational
-  // run the source line would only say it twice and wrap on a phone doing it.
-  // A mean or an ensemble carries its spread, which the badge does not.
-  const sourceWorthSaying = usingExtended || activeModel === 'MEAN' || !current;
-  const leadNote = sourceWorthSaying ? `${confidenceAt(dayIndex).label} · ${sourceDetail}` : confidenceAt(dayIndex).label;
 
   const profile = profiles.find(entry => entry.key === profileKey) ?? null;
   const continuous = useMemo(() => stitch(current, extended), [current, extended]);
@@ -1594,7 +1631,10 @@ export default function WeatherApp() {
     () => sessions.filter(entry => !todayHere || entry.date >= todayHere),
     [sessions, todayHere],
   );
-  const needsAttention = useMemo(() => firstTurned(upcoming, tableData, profiles), [upcoming, tableData, profiles]);
+  const needsAttention = useMemo(
+    () => firstTurned(upcoming.filter(entry => samePlace(entry.place, location)), tableData, profiles),
+    [upcoming, tableData, profiles, location],
+  );
   const breeze = useMemo(
     () => (selectedDate ? breezeOn(tableData, selectedDate, shore) : null),
     [tableData, selectedDate, shore],
@@ -1616,7 +1656,7 @@ export default function WeatherApp() {
   );
   // No profile means no match series, so both of these fall out at zero without
   // needing a branch — which also keeps the memos ones the compiler can hold on to.
-  const spells = useMemo(() => bestWindows(tableData, nowIndexFor(tableData), 2), [tableData]);
+  const spells = useMemo(() => bestWindows(tableData, nowIndexFor(tableData), 2, profile?.limits ?? {}), [tableData, profile]);
   const matchesPerDay = useMemo(
     () => days.map(day => indexesForDate(tableData, day).filter(index => reading(tableData, MATCH_KEY, index) === 1).length),
     [days, tableData],
@@ -1636,7 +1676,13 @@ export default function WeatherApp() {
     const indexes = indexesForDate(source, day);
     const temperatures = indexes.map(index => reading(source, 'temperature_2m', index)).filter((v): v is number => v !== null);
     const winds = indexes.map(index => reading(source, 'wind_speed_10m', index)).filter((v): v is number => v !== null);
+    const clouds = indexes.map(index => reading(source, 'cloud_cover', index)).filter((v): v is number => v !== null);
+    const rains = indexes.map(index => reading(source, 'precipitation', index)).filter((v): v is number => v !== null);
     return {
+      sky: skyIcon(
+        clouds.length ? clouds.reduce((sum, v) => sum + v, 0) / clouds.length : null,
+        rains.length ? rains.reduce((sum, v) => sum + v, 0) : null,
+      ),
       low: temperatures.length ? Math.min(...temperatures) : null,
       high: temperatures.length ? Math.max(...temperatures) : null,
       // A range, like the temperature above it. It used to show the day's peak
@@ -1669,6 +1715,27 @@ export default function WeatherApp() {
     [current, nowIndex, windAlert, alertKey],
   );
 
+  // The lit day is kept in sight while the table is scrolled past the edge of
+  // the strip. scrollLeft rather than scrollIntoView, which would move the page.
+  useEffect(() => {
+    const strip = dayStrip.current;
+    const chip = strip?.children[dayIndex] as HTMLElement | undefined;
+    if (!strip || !chip) return;
+    const left = chip.offsetLeft - strip.offsetLeft;
+    if (left < strip.scrollLeft || left + chip.offsetWidth > strip.scrollLeft + strip.clientWidth) {
+      strip.scrollLeft = Math.max(0, left - chip.offsetWidth);
+    }
+  }, [dayIndex, days]);
+
+  // A remembered choice can sit past the edge of its row; bring it into view.
+  useEffect(() => {
+    document.querySelectorAll<HTMLElement>('.chip-row > .on').forEach(chip => {
+      const row = chip.parentElement!;
+      const left = chip.offsetLeft - row.offsetLeft;
+      if (left + chip.offsetWidth > row.scrollLeft + row.clientWidth) row.scrollLeft = left - 60;
+    });
+  }, [anyModelLoaded, activeView]);
+
   useEffect(() => {
     if (!windAlertHit) return;
     const key = `${locationId(location)}|${windAlert}|${windAlertHit.time}`;
@@ -1684,12 +1751,25 @@ export default function WeatherApp() {
     } catch { /* unsupported in this container */ }
   }, [windAlertHit, location, windAlert]);
 
-  const stale = source === 'cache' || (updatedAt !== null && now > 0 && now - updatedAt > STALE_AFTER_MS);
-  const statusLine = busy
-    ? 'Updating live forecast…'
+  const stale = (source === 'cache' && !busy) || (updatedAt !== null && now > 0 && now - updatedAt > STALE_AFTER_MS);
+  const loading = busy && !anyModelLoaded;
+  const statusLine = loading
+    ? 'Loading forecast…'
     : source === 'none'
-      ? 'No forecast data available'
-      : `${weatherLabel(currentCloud, currentRain)}${updatedAt ? ` · Updated ${clockLabel(updatedAt)}` : ''}${source === 'cache' ? ' · offline copy' : ''}`;
+      ? 'No forecast'
+      : clauses(
+        busy ? 'Updating…' : null,
+        updatedAt ? `${source === 'cache' ? 'Saved copy from' : 'Updated'} ${clockLabel(updatedAt)}` : null,
+      );
+  const daylight = useMemo(() => sunTrack(current, nowIndex), [current, nowIndex]);
+  // Read off the marine axis, which is its own and can start on another hour.
+  const marineNow = useMemo(() => nowIndexFor(marine), [marine]);
+  const currentWave = reading(marine, 'wave_height', marineNow);
+  const currentWater = reading(marine, 'sea_surface_temperature', marineNow);
+  const dayAgreement = useMemo(
+    () => agreementOver(tableData, indexesForDate(tableData, selectedDate)),
+    [tableData, selectedDate],
+  );
 
   const isSaved = favorites.some(favorite => locationId(favorite) === locationId(location));
 
@@ -1704,7 +1784,7 @@ export default function WeatherApp() {
     persistFavorites(favorites.filter(f => locationId(f) !== locationId(target)));
   }
   function selectLocation(next: Location) {
-    setLocation(next); setSelectedDay(0); setSearchOpen(false); setSearch(''); setResults(NO_RESULTS); setGpsError('');
+    setLocation(next); setSelectedDay(0); setJump(null); setSearchOpen(false); setSearch(''); setResults(NO_RESULTS); setGpsError('');
     writeStorage(LOCATION_KEY, JSON.stringify(next));
   }
   /**
@@ -1754,6 +1834,7 @@ export default function WeatherApp() {
       wind: now.wind,
       wave: now.wave,
       hadForecast: coversDate(tableData, draft.date),
+      place: location,
     };
     keepSessions([...sessions.filter(item => item.id !== entry.id), entry]);
     setPlanOpen(false);
@@ -1800,7 +1881,11 @@ export default function WeatherApp() {
   function jumpToWindow(spell: Spell) {
     const date = tableData?.hourly?.time?.[spell.start]?.slice(0, 10);
     const target = date ? days.indexOf(date) : -1;
-    if (target >= 0) setSelectedDay(target);
+    if (target >= 0) showDay(target);
+  }
+  function showDay(index: number) {
+    setSelectedDay(index);
+    if (days[index]) setJump({ date: days[index] });
   }
   function changeWindAlert(value: number) {
     setWindAlert(value);
@@ -1829,233 +1914,245 @@ export default function WeatherApp() {
 
   const visibleResults = query.length < 2 ? NO_RESULTS : results;
 
+  const dayTitle = selectedDate ? dayLabel(selectedDate) : null;
+  const dayWhy = profile && selectedDate ? bindingReason(tableData, selectedDate, profile) : null;
+  const attention = needsAttention && describeSession(tableData, needsAttention.entry, needsAttention.now, needsAttention.state, profiles);
+
   return (
     <main className="app-shell">
+      <h1 className="visually-hidden">WeatherDeck</h1>
       <header className="topbar">
-        <button type="button" className="brand-button" onClick={() => setActiveView('Forecast')} aria-label="WeatherDeck home">
-          <span className="brand-mark" aria-hidden="true">W</span>
-          <span><b>WeatherDeck</b><small>Personal forecast console</small></span>
+        <button type="button" className="place-button" onClick={() => setSearchOpen(true)} aria-label={`${location.name}. Change location`}>
+          <span className="place-name"><b>{location.name}</b><Icon name="down" size={20} /></span>
+          <small role="status">{online ? null : <i className="offline-tag">Offline</i>}{statusLine}</small>
         </button>
         <div className="top-actions">
-          <span className={`connection ${online ? 'online' : 'offline'}`}>{online ? 'LIVE' : 'OFFLINE'}</span>
-          <button type="button" className={`icon-button ${busy ? 'spinning' : ''}`} onClick={() => refresh(true)} disabled={busy} aria-label="Refresh forecast">↻</button>
-          <button type="button" className="icon-button" onClick={() => setSettingsOpen(true)} aria-label="Settings">≡</button>
+          <button type="button" className={`icon-button${isSaved ? ' on' : ''}`} onClick={toggleFavorite} aria-pressed={isSaved} aria-label={isSaved ? 'Remove saved location' : 'Save location'}><Icon name="star" filled={isSaved} /></button>
+          <button type="button" className={`icon-button${busy ? ' spinning' : ''}`} onClick={() => refresh(true)} disabled={busy} aria-label="Refresh forecast"><Icon name="refresh" /></button>
+          <button type="button" className="icon-button" onClick={() => setSettingsOpen(true)} aria-label="Preferences"><Icon name="settings" /></button>
         </div>
       </header>
 
-      <section className="location-bar">
-        <button type="button" onClick={() => setSearchOpen(true)}>
-          <span className="pin" aria-hidden="true">⌖</span>
-          <span><b>{location.name}</b><small>{location.country || `${location.latitude.toFixed(2)}, ${location.longitude.toFixed(2)}`}</small></span>
-          <i aria-hidden="true">⌄</i>
-        </button>
-        <button type="button" className={`round-button ${isSaved ? 'active' : ''}`} onClick={toggleFavorite} aria-pressed={isSaved} aria-label={isSaved ? 'Remove saved location' : 'Save location'}>{isSaved ? '★' : '☆'}</button>
-      </section>
+      {stale && <p className="notice warn" role="status"><Icon name="warn" size={18} /><span>Showing the last saved forecast{updatedAt ? ` from ${new Date(updatedAt).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}. It may be out of date.</span></p>}
 
-      {stale && <p className="stale-note" role="status">Showing the last saved forecast{updatedAt ? ` from ${new Date(updatedAt).toLocaleString()}` : ''}. Values may be out of date.</p>}
-
-      {activeView === 'Forecast' && <>
-        <section className="hero-card">
-          <div className="hero-weather">
-            <p className="muted">{statusLine}</p>
-            <div className="current-reading">
-              <strong>{currentTemp === null ? '—' : `${Math.round(currentTemp)}°`}</strong>
-              <span>{rounded(reading(current, 'relative_humidity_2m', nowIndex))}% humidity<br />{rounded(reading(current, 'pressure_msl', nowIndex))} hPa</span>
-            </div>
+      {activeView === 'Forecast' && loading && <LoadingForecast />}
+      {activeView === 'Forecast' && !loading && !anyModelLoaded && (
+        <section className="empty-state">
+          <Icon name="cloudy" size={44} />
+          <h2>{online ? 'The forecast did not load' : 'You are offline'}</h2>
+          <p>{online
+            ? 'The forecast service did not answer. It may be busy, so it is worth trying again in a minute.'
+            : `There is no saved forecast for ${location.name} yet. It will load as soon as you are connected.`}</p>
+          <button type="button" className="primary-action" onClick={() => refresh(true)}>Try again</button>
+        </section>
+      )}
+      {activeView === 'Forecast' && anyModelLoaded && <>
+        <section className="hero" aria-label="Right now">
+          <Scene phase={daylight.phase} sun={daylight.at} cloud={currentCloud} rain={currentRain} wave={currentWave} />
+          <div className="hero-now">
+            <strong>{currentTemp === null ? '—' : `${Math.round(currentTemp)}°`}</strong>
+            <p>{weatherLabel(currentCloud, currentRain)}</p>
+            <small>{rounded(reading(current, 'relative_humidity_2m', nowIndex))}% humidity · {rounded(reading(current, 'pressure_msl', nowIndex))} hPa</small>
           </div>
-          <div className="wind-summary">
-            <span className="compass" style={currentDir === null ? undefined : { transform: `rotate(${currentDir}deg)` }} aria-hidden="true">{currentDir === null ? '·' : '↑'}</span>
+          <dl className="hero-facts">
+            <div className="fact-wind">
+              <WindDial from={currentDir} />
+              <span>
+                <dt>Wind from {cardinal(currentDir)}</dt>
+                <dd>{fixed(currentWind, 0)}{currentWind !== null && <i> kt</i>}</dd>
+                <small>{currentForce ? `F${currentForce.force} · ` : ''}gusts {fixed(reading(current, 'wind_gusts_10m', nowIndex), 0)}</small>
+              </span>
+            </div>
             <div>
-              <strong>{fixed(currentWind, 1)} kt</strong>
-              <small>{cardinal(currentDir)} · Gusts {fixed(reading(current, 'wind_gusts_10m', nowIndex), 1)} kt</small>
-              {currentForce && <small className="beaufort">F{currentForce.force} · {currentForce.name}</small>}
+              <dt>Waves</dt>
+              <dd>{fixed(currentWave, 1)}{currentWave !== null && <i> m</i>}</dd>
+              <small>{currentWave === null ? 'no sea data' : `every ${fixed(reading(marine, 'wave_period', marineNow), 0)} s`}</small>
             </div>
-          </div>
+            <div>
+              <dt>Water</dt>
+              <dd>{currentWater === null ? '—' : `${Math.round(currentWater)}°`}</dd>
+              <small>{currentWater === null ? 'no reading' : 'surface'}</small>
+            </div>
+          </dl>
         </section>
 
-        {windAlertHit && <p className="alert-banner" role="status">Wind alert · {windAlertHit.value.toFixed(0)} kt expected around {formatHour(windAlertHit.time)} (threshold {windAlert} kt)</p>}
-        {!current && anyModelLoaded && (
-          <p className="notice">{activeModel === 'MEAN'
-            ? 'A model mean needs at least two models, and only one returned data for this location.'
-            : `${activeModel} did not return data for this location. Pick another model below.`}</p>
-        )}
-
-        <nav className="model-tabs" aria-label="Forecast model">
-          {MODEL_KEYS.map(model => (
-            <button type="button" className={activeModel === model ? 'active' : ''} aria-pressed={activeModel === model} onClick={() => setActiveModel(model)} key={model}>
-              <span>{model}</span><small>{MODEL_META[model].resolution}</small>
-            </button>
-          ))}
-          {consensus && (
-            <button type="button" className={activeModel === 'MEAN' ? 'active' : ''} aria-pressed={activeModel === 'MEAN'} onClick={() => setActiveModel('MEAN')}>
-              <span>MEAN</span><small>{consensus.members} models</small>
-            </button>
-          )}
-        </nav>
-
-        <section className="days-strip">
-          {days.map((day, index) => {
-            const label = dayLabel(day);
-            const stats = dayStats[index];
-            return (
-              <button
-                type="button"
-                className={`lead-${confidenceAt(index).className}${dayIndex === index ? ' active' : ''}`}
-                aria-pressed={dayIndex === index}
-                title={`${confidenceAt(index).label} — ${confidenceAt(index).detail}`}
-                key={day}
-                onClick={() => setSelectedDay(index)}
-              >
-                <b>{label.dow}</b>
-                <span>{label.date}</span>
-                <i>{stats.low === null || stats.high === null ? '—' : `${Math.round(stats.low)}–${Math.round(stats.high)}°`}</i>
-                <em>{stats.wind === null
-                  ? `D+${index}`
-                  : stats.windLow === null || Math.round(stats.windLow) === Math.round(stats.wind)
-                    ? `${Math.round(stats.wind)} kt`
-                    : `${Math.round(stats.windLow)}–${Math.round(stats.wind)} kt`}</em>
-                {profile && matchesPerDay[index] > 0 && <u>{matchesPerDay[index]} h</u>}
-              </button>
-            );
-          })}
-        </section>
-
-        {breeze && (
-          <p className="breeze-note">
-            {breeze.seaBreeze ? 'Sea breeze' : 'Wind'} builds from about {breeze.at}, to {breeze.peak.toFixed(0)} kt
-          </p>
-        )}
-
-        {needsAttention && (
-          <button type="button" className={`plan-card ${needsAttention.state}`} onClick={() => setActiveView('Plans')}>
-            <p className="plan-head">
-              {needsAttention.entry.label.toUpperCase()} · {dayLabel(needsAttention.entry.date).dow} {dayLabel(needsAttention.entry.date).date}
-              {needsAttention.entry.time ? ` · ${needsAttention.entry.time}` : ''}
-            </p>
-            <strong>
-              {stateHeadline(needsAttention.entry, needsAttention.now, needsAttention.state).lead}
-              {stateHeadline(needsAttention.entry, needsAttention.now, needsAttention.state).aside && (
-                <span> · {stateHeadline(needsAttention.entry, needsAttention.now, needsAttention.state).aside}</span>
-              )}
-            </strong>
-            <small>
-              {clauses(
-                needsAttention.entry.time ? `at ${needsAttention.entry.time}` : null,
-                (needsAttention.entry.time ? needsAttention.now.waveAtHour : needsAttention.now.wave) === null
-                  ? null
-                  : `sea ${(needsAttention.entry.time ? needsAttention.now.waveAtHour : needsAttention.now.wave)!.toFixed(1)} m`,
-                (needsAttention.entry.time ? needsAttention.now.windAtHour : needsAttention.now.wind) === null
-                  ? null
-                  : `${(needsAttention.entry.time ? needsAttention.now.windAtHour : needsAttention.now.wind)!.toFixed(0)} kt`,
-                needsAttention.state === 'off'
-                  ? (needsAttention.entry.time
-                    ? hourReason(tableData, needsAttention.entry.date, needsAttention.entry.time,
-                      profiles.find(e => e.key === needsAttention.entry.profile)!.limits)
-                    : bindingReason(tableData, needsAttention.entry.date,
-                      profiles.find(e => e.key === needsAttention.entry.profile)!))
-                  : null,
-              ) || 'no readings yet'}
-            </small>
+        {windAlertHit && <p className="notice warn" role="status"><Icon name="warn" size={18} /><span><b>{alertKey === 'wind_gusts_10m' ? 'Gusts' : 'Wind'} of {windAlertHit.value.toFixed(0)} kt around {formatHour(windAlertHit.time)}</b>, above your {windAlert} kt alert</span></p>}
+        {needsAttention && attention && (
+          <button type="button" className={`plan-card ${attention.tone}`} onClick={() => setActiveView('Plans')}>
+            <span className="plan-card-body">
+              <span className="plan-head">{attention.head}</span>
+              <strong>{attention.lead}</strong>
+              <small className="sentence">{clauses(attention.why, attention.aside)}</small>
+            </span>
+            <Icon name="right" size={20} />
           </button>
         )}
 
-        <section className="profile-strip" aria-label="Activity">
-          {profiles.map(entry => (
-            <button
-              type="button"
-              key={entry.key}
-              className={profileKey === entry.key ? 'active' : ''}
-              aria-pressed={profileKey === entry.key}
-              onClick={() => chooseProfile(entry.key)}
-            >
-              <b>{entry.label}</b><small>{entry.hint}</small>
-            </button>
-          ))}
-        </section>
-
-        {profile && (spells.length
-          ? (
+        <section className="block" aria-label="Activity">
+          <h2 className="block-title">When can I go?</h2>
+          <div className="chip-row">
+            {profiles.map(entry => (
+              <button
+                type="button"
+                key={entry.key}
+                className={`chip${profileKey === entry.key ? ' on' : ''}`}
+                aria-pressed={profileKey === entry.key}
+                onClick={() => chooseProfile(entry.key)}
+              >
+                {entry.label}
+              </button>
+            ))}
+          </div>
+          {!profile && <p className="hint">Pick an activity to see its best windows and mark the hours that suit it.</p>}
+          {profile && <p className="hint">Looking for {profile.hint}{profile.limits.daylight ? ' · daylight' : ''}{profile.limits.noOffshore ? ' · no offshore wind' : ''}</p>}
+          {profile && spells.length > 0 && (
             <div className="window-list">
-              <p className="window-caption">Best {profile.label.toLowerCase()} windows</p>
               {spells.map((spell, position) => {
-                const date = tableData?.hourly?.time?.[spell.start]?.slice(0, 10);
+                const times = tableData?.hourly?.time;
+                const date = times?.[spell.start]?.slice(0, 10);
                 const rival = spells[1 - position];
                 const mine = profile.pick.of(spell);
                 const theirs = rival ? profile.pick.of(rival) : null;
                 const isPick = mine !== null && theirs !== null
                   && (profile.pick.best === 'low' ? mine < theirs : mine > theirs);
+                const span = Array.from({ length: spell.end - spell.start + 1 }, (_, step) => spell.start + step);
                 return (
-                  <button type="button" className="window-banner" key={spell.start} onClick={() => jumpToWindow(spell)}>
-                    <strong>
-                      {date ? `${dayLabel(date).dow} ` : ''}
-                      {formatHour(tableData?.hourly?.time?.[spell.start])}–{formatHour(tableData?.hourly?.time?.[spell.end])}
-                    </strong>
-                    <b>{spell.hours} h</b>
-                    <small>{profile.why(spell)}</small>
-                    {isPick && spells.length > 1 && <i>{profile.pick.label}</i>}
+                  <button type="button" className="window-card" key={spell.start} onClick={() => jumpToWindow(spell)}>
+                    <span className="window-top">
+                      <strong>{date ? `${dayLabel(date).dow} ` : ''}{formatHour(times?.[spell.start])}–{closingHour(times?.[spell.end])}</strong>
+                      <b>{spell.hours} h</b>
+                      {isPick && <i>{profile.pick.label}</i>}
+                    </span>
+                    <span className="window-why">{evidence(tableData, spell, profile.limits).map(part => <span key={part}>{part}</span>)}</span>
+                    <span className="window-foot">
+                      {spell.ends && <span>{spell.ends === 'after dark' ? 'Ends at dark' : `Then ${spell.ends}`}</span>}
+                      <AgreementNote agreement={agreementOver(tableData, span)} />
+                    </span>
                   </button>
                 );
               })}
             </div>
-          )
-          : (() => {
+          )}
+          {profile && spells.length === 0 && (() => {
             const blocked = days
               .map(day => ({ day, why: bindingReason(tableData, day, profile) }))
               .filter((entry): entry is { day: string; why: string } => entry.why !== null)
-              .slice(0, 3);
+              .slice(0, 4);
             return (
-              <p className="notice">
-                No {profile.label} window of {MIN_WINDOW_HOURS} hours or more in the next {days.length} days.
+              <div className="no-window">
+                <p>No {profile.label} window of {MIN_WINDOW_HOURS} hours or more in the next {days.length} days.</p>
                 {blocked.length > 0 && (
-                  <span className="notice-why">
-                    {blocked.map(entry => `${dayLabel(entry.day).dow} ${entry.why}`).join(' · ')}
-                  </span>
+                  <ul>{blocked.map(entry => <li key={entry.day}><b>{dayLabel(entry.day).dow}</b>{entry.why}</li>)}</ul>
                 )}
-              </p>
+              </div>
             );
-          })()
-        )}
+          })()}
+        </section>
 
-        <ReadingTable
-          data={tableData}
-          columns={tableColumns}
-          ensembleDays={ensembleDays}
-          focusDate={selectedDate}
-          nowIndex={nowIndexFor(tableData)}
-          rows={tableRows}
-          onVisibleDate={followTableDate}
-          eyebrow={leadNote}
-          eyebrowTone={confidence.className}
-          eyebrowTitle={confidence.detail}
-          title={`${days.length} days · every 3 hours`}
-          badge={activeModel === 'MEAN' ? 'MODEL MEAN' : modelSubject}
-          subject={modelSubject}
-          footnote={{ group: 'SEA', text: 'Sea rows come from the wave model and do not change with the selected weather model.' }}
-          action={
-            <button type="button" className={`table-toggle ${compareModels ? 'on' : ''}`} aria-pressed={compareModels} onClick={() => setCompareModels(!compareModels)}>
-              {compareModels ? 'Hide models' : 'Compare models'}
+        <section className="block forecast-block">
+          <div className="block-head">
+            <h2 className="block-title">Next {days.length} days</h2>
+            <button type="button" className={`chip small${compareModels ? ' on' : ''}`} aria-pressed={compareModels} onClick={() => setCompareModels(!compareModels)}>
+              Compare models
             </button>
-          }
-        />
+          </div>
+          <nav className="chip-row models" aria-label="Forecast model">
+            {consensus && (
+              <button type="button" className={`chip small${activeModel === 'MEAN' ? ' on' : ''}`} aria-pressed={activeModel === 'MEAN'} onClick={() => setActiveModel('MEAN')}>
+                Average of {consensus.members}
+              </button>
+            )}
+            {MODEL_KEYS.map(model => (
+              <button type="button" className={`chip small${activeModel === model ? ' on' : ''}${forecasts[model] ? '' : ' absent'}`} aria-pressed={activeModel === model} title={`${MODEL_META[model].provider} · ${MODEL_META[model].resolution}`} onClick={() => setActiveModel(model)} key={model}>
+                {model}
+              </button>
+            ))}
+          </nav>
+          {!current && (
+            <p className="notice">{activeModel === 'MEAN'
+              ? 'An average needs at least two models, and only one returned data for this location.'
+              : `${activeModel} returned nothing for this location. Pick another model above.`}</p>
+          )}
 
-        <section className="quick-grid">
-          <article>
-            <span>WAVES · DAILY MAX</span>
-            <strong>{peakWave ? `${peakWave.value.toFixed(1)} m` : '—'}</strong>
-            <small>{peakWave ? `${fixed(reading(marine, 'wave_period', peakWave.index), 0)} s · ${cardinal(reading(marine, 'wave_direction', peakWave.index))}` : 'No marine data here'}</small>
-          </article>
-          <article>
-            <span>PRECIPITATION · DAILY</span>
-            <strong>{rainChance ? `${rainChance.value.toFixed(0)}%` : dailyRain !== null ? `${dailyRain.toFixed(1)} mm` : '—'}</strong>
-            <small>{rainChance
-              ? `${dailyRain !== null ? dailyRain.toFixed(1) : '—'} mm total expected`
-              : hasRainChance ? 'No probability for this day' : 'Probability not published by this model'}</small>
-          </article>
-          <article>
-            <span>INSTABILITY · DAILY MAX</span>
-            <strong>{peakCape ? peakCape.value.toFixed(0) : '—'}</strong>
-            <small>{peakCape ? 'CAPE · J/kg' : hasCape ? 'No CAPE for this day' : 'CAPE not published by this model'}</small>
-          </article>
+          <div className="days-strip" ref={dayStrip}>
+            {days.map((day, index) => {
+              const label = dayLabel(day);
+              const stats = dayStats[index];
+              const lead = confidenceAt(index);
+              return (
+                <button
+                  type="button"
+                  className={`lead-${lead.className}${dayIndex === index ? ' active' : ''}`}
+                  aria-pressed={dayIndex === index}
+                  title={`${lead.label}: ${lead.detail}`}
+                  key={day}
+                  onClick={() => showDay(index)}
+                >
+                  <b>{index === 0 ? 'Today' : label.dow}</b>
+                  <span className="day-date">{label.date}</span>
+                  <span className="day-sky" title={stats.sky.label}><Icon name={stats.sky.icon} size={24} /></span>
+                  <span className="day-temp">{stats.low === null || stats.high === null ? '—' : <>{Math.round(stats.high)}° <i>{Math.round(stats.low)}°</i></>}</span>
+                  <span className="day-wind">{stats.wind === null
+                    ? '— kt'
+                    : stats.windLow === null || Math.round(stats.windLow) === Math.round(stats.wind)
+                      ? `${Math.round(stats.wind)} kt`
+                      : `${Math.round(stats.windLow)}–${Math.round(stats.wind)} kt`}</span>
+                  <span className="day-bar" style={stats.wind === null ? undefined : { background: `linear-gradient(90deg, ${windTone(stats.windLow ?? stats.wind).fill}, ${windTone(stats.wind).fill})` }} />
+                  {profile && <span className={`day-fit${matchesPerDay[index] ? '' : ' none'}`}>{matchesPerDay[index] ? `${matchesPerDay[index]} h` : '·'}</span>}
+                </button>
+              );
+            })}
+          </div>
+
+          {dayTitle && (
+            <div className="day-line">
+              <p><b>{dayTitle.dow} {dayTitle.date}</b><span className={`lead-text ${confidence.className}`}>{confidence.label}</span></p>
+              {profile && (dayWhy
+                ? <p className="day-verdict no">Not for {profile.label}: {dayWhy}</p>
+                : matchesPerDay[dayIndex] > 0 && <p className="day-verdict yes">{matchesPerDay[dayIndex]} h suit {profile.label}</p>)}
+              {breeze && <p>{breeze.seaBreeze ? 'Sea breeze' : 'Wind'} builds from about {breeze.at}, up to {breeze.peak.toFixed(0)} kt</p>}
+              <p><AgreementNote agreement={dayAgreement} /></p>
+            </div>
+          )}
+
+          <ReadingTable
+            data={tableData}
+            columns={tableColumns}
+            ensembleDays={ensembleDays}
+            shapeDate={selectedDate}
+            jump={jump}
+            nowIndex={nowIndexFor(tableData)}
+            rows={tableRows}
+            onVisibleDate={followTableDate}
+            subject={modelSubject}
+            footnote={{ group: 'Sea', text: 'Sea rows come from wave models and stay the same whichever weather model is chosen.' }}
+          />
+        </section>
+
+        <section className="block">
+          <h2 className="block-title">{dayIndex === 0 ? 'Today' : dayTitle ? `${dayTitle.dow} ${dayTitle.date}` : 'The day'} at its strongest</h2>
+          <div className="peak-grid">
+            <article>
+              <span>Wind</span>
+              <strong>{dayStats[dayIndex]?.wind == null ? '—' : `${dayStats[dayIndex].wind!.toFixed(0)} kt`}</strong>
+              <small>{beaufort(dayStats[dayIndex]?.wind ?? null)?.name ?? 'No wind data'}</small>
+            </article>
+            <article>
+              <span>Waves</span>
+              <strong>{peakWave ? `${peakWave.value.toFixed(1)} m` : '—'}</strong>
+              <small>{peakWave ? `${fixed(reading(marine, 'wave_period', peakWave.index), 0)} s from ${cardinal(reading(marine, 'wave_direction', peakWave.index))}` : 'No sea data'}</small>
+            </article>
+            <article>
+              <span>Rain</span>
+              <strong>{dailyRain === null ? '—' : `${dailyRain.toFixed(1)} mm`}</strong>
+              <small>{rainChance ? `${rainChance.value.toFixed(0)}% chance` : hasRainChance ? 'No chance given for this day' : 'Model gives no chance'}</small>
+            </article>
+            <article>
+              <span>Thunder energy</span>
+              <strong>{peakCape ? peakCape.value.toFixed(0) : '—'}</strong>
+              <small>{peakCape ? 'CAPE, J/kg' : hasCape ? 'No CAPE for this day' : 'Not published by this model'}</small>
+            </article>
+          </div>
         </section>
       </>}
 
@@ -2068,17 +2165,21 @@ export default function WeatherApp() {
           onAdd={openNewSession}
           onEdit={editSession}
           onRemove={removeSession}
+          location={location}
+          onVisit={selectLocation}
         />
       )}
       {activeView === 'Map' && <MapView location={location} />}
-      {activeView === 'Saved' && <SavedView favorites={favorites} onSelect={selectLocation} onGps={requestGps} onRemove={removeFavorite} gpsError={gpsError} />}
+      {activeView === 'Saved' && <SavedView favorites={favorites} onSelect={place => { selectLocation(place); setActiveView('Forecast'); }} onGps={requestGps} onRemove={removeFavorite} gpsError={gpsError} />}
 
       <nav className="bottom-nav" aria-label="Main navigation">
         {(['Forecast', 'Plans', 'Map', 'Saved'] as ViewKey[]).map(view => (
-          <button type="button" key={view} className={activeView === view ? 'selected' : ''} aria-current={activeView === view ? 'page' : undefined} onClick={() => setActiveView(view)}>
-            <span aria-hidden="true">{view === 'Forecast' ? '☼' : view === 'Plans' ? '⚑' : view === 'Map' ? '⌖' : '☆'}</span>
+          <button type="button" key={view} className={activeView === view ? 'selected' : ''} aria-current={activeView === view ? 'page' : undefined} onClick={() => { setActiveView(view); window.scrollTo(0, 0); }}>
+            <span className="nav-icon">
+              <Icon name={view.toLowerCase() as IconName} size={24} />
+              {view === 'Plans' && upcoming.length > 0 && <i className="tab-count">{upcoming.length}</i>}
+            </span>
             {view}
-            {view === 'Plans' && upcoming.length > 0 && <i className="tab-count">{upcoming.length}</i>}
           </button>
         ))}
       </nav>
@@ -2088,19 +2189,20 @@ export default function WeatherApp() {
           <button type="button" className="sheet-dismiss" aria-label="Close location picker" onClick={() => setSearchOpen(false)} />
           <section className="sheet search-sheet" role="dialog" aria-modal="true" aria-label="Choose location">
             <div className="sheet-handle" {...searchGrip} />
-            <div className="sheet-title" {...searchGrip}><h2>Choose location</h2><button type="button" onClick={() => setSearchOpen(false)} aria-label="Close">×</button></div>
+            <div className="sheet-title" {...searchGrip}><h2>Choose location</h2><button type="button" onClick={() => setSearchOpen(false)} aria-label="Close"><Icon name="close" size={20} /></button></div>
             <div className="search-box">
-              <span aria-hidden="true">⌕</span>
+              <Icon name="search" size={20} />
               <input ref={searchInput} value={search} onChange={event => setSearch(event.target.value)} placeholder="Search city or spot" aria-label="Search city or spot" />
             </div>
             <button type="button" className="gps-row" onClick={requestGps}>
-              <span aria-hidden="true">◎</span>
+              <Icon name="gps" />
               <div><b>Use current location</b><small>Get forecast from your GPS position</small></div>
             </button>
             {gpsError && <p className="notice" role="alert">{gpsError}</p>}
+            {query.length >= 2 && visibleResults.length === 0 && <p className="hint">{online ? `Looking for “${query}”. If nothing appears, try the nearest town.` : 'Searching needs a connection. Your saved spots still open offline.'}</p>}
             {visibleResults.map(result => (
               <button type="button" className="result-row" key={locationId(result)} onClick={() => selectLocation(result)}>
-                <span aria-hidden="true">⌖</span>
+                <Icon name="pin" />
                 <div><b>{result.name}</b><small>{result.country}</small></div>
               </button>
             ))}
@@ -2115,7 +2217,7 @@ export default function WeatherApp() {
             <div className="sheet-handle" {...planGrip} />
             <div className="sheet-title" {...planGrip}>
               <h2>{draft.id ? 'Edit session' : 'Plan a session'}</h2>
-              <button type="button" onClick={() => setPlanOpen(false)} aria-label="Close">×</button>
+              <button type="button" onClick={() => setPlanOpen(false)} aria-label="Close"><Icon name="close" size={20} /></button>
             </div>
 
             <label className="field" htmlFor="plan-date">
@@ -2151,6 +2253,7 @@ export default function WeatherApp() {
                     type="button"
                     key={entry.key}
                     className={draft.profile === entry.key ? 'on' : ''}
+                    aria-pressed={draft.profile === entry.key}
                     onClick={() => setDraft({ ...draft, profile: entry.key })}
                   >
                     <b>{entry.label}</b><small>{entry.hint}</small>
@@ -2164,7 +2267,7 @@ export default function WeatherApp() {
               if (!chosen) return null;
               const preview = sessionReading(tableData, { date: draft.date, time: draft.time || null }, chosen);
               return (
-                <p className="field-note preview">
+                <p className="notice quiet">
                   {coversDate(tableData, draft.date)
                     ? clauses(
                       draft.time
@@ -2191,14 +2294,14 @@ export default function WeatherApp() {
           <button type="button" className="sheet-dismiss" aria-label="Close preferences" onClick={() => setSettingsOpen(false)} />
           <section className="sheet settings-sheet" role="dialog" aria-modal="true" aria-label="Preferences">
             <div className="sheet-handle" {...settingsGrip} />
-            <div className="sheet-title" {...settingsGrip}><h2>Preferences</h2><button type="button" onClick={() => setSettingsOpen(false)} aria-label="Close">×</button></div>
+            <div className="sheet-title" {...settingsGrip}><h2>Preferences</h2><button type="button" onClick={() => setSettingsOpen(false)} aria-label="Close"><Icon name="close" size={20} /></button></div>
             <label className="setting-row" htmlFor="wind-alert">
               <span><b>Wind alert</b><small>Banner when the next 24 h exceed this speed</small></span>
               <strong>{windAlert} kt</strong>
             </label>
             <input id="wind-alert" className="range" type="range" min="5" max="40" value={windAlert} onChange={event => changeWindAlert(Number(event.target.value))} />
             {notifyState === 'unsupported'
-              ? <p className="notice">System notifications are not available in this app container. Wind alerts appear as an in-app banner while WeatherDeck is open.</p>
+              ? <p className="notice">The wind alert shows at the top of the forecast while WeatherDeck is open.</p>
               : notifyState === 'granted'
                 ? <p className="notice">System notifications are enabled. Alerts also appear in-app.</p>
                 : <button type="button" className="primary-action" onClick={enableAlerts} disabled={notifyState === 'denied'}>{notifyState === 'denied' ? 'Notifications blocked in browser settings' : 'Enable browser notifications'}</button>}
@@ -2207,16 +2310,17 @@ export default function WeatherApp() {
               <p className="field-note">
                 What counts as suitable, in your numbers. Changing one updates the sessions already planned.
               </p>
-              <div className="limit-tabs">
+              <div className="chip-row wrap">
                 {profiles.map(entry => (
                   <button
                     type="button"
                     key={entry.key}
-                    className={tuning === entry.key ? 'on' : ''}
+                    className={`chip${tuning === entry.key ? ' on' : ''}`}
+                    aria-expanded={tuning === entry.key}
                     onClick={() => setTuning(tuning === entry.key ? '' : entry.key)}
                   >
                     {entry.label}
-                    {limitOverrides[entry.key] && <i aria-label="edited">·</i>}
+                    {limitOverrides[entry.key] && <i>edited</i>}
                   </button>
                 ))}
               </div>
@@ -2241,7 +2345,7 @@ export default function WeatherApp() {
                               aria-label={`Lower ${field.label}`}
                               onClick={() => setLimit(tuning, field.key,
                                 Number((((value ?? fallback) - field.step)).toFixed(2)))}
-                            >−</button>
+                            ><Icon name="minus" size={18} /></button>
                             <input
                               id={`limit-${field.key}`}
                               type="number"
@@ -2260,7 +2364,7 @@ export default function WeatherApp() {
                               aria-label={`Raise ${field.label}`}
                               onClick={() => setLimit(tuning, field.key,
                                 Number((((value ?? fallback) + field.step)).toFixed(2)))}
-                            >+</button>
+                            ><Icon name="plus" size={18} /></button>
                           </span>
                           {value !== undefined && value !== fallback && <b>was {fallback}</b>}
                         </label>
@@ -2283,7 +2387,7 @@ export default function WeatherApp() {
 
             <div className="about-box">
               <b>Data sources</b>
-              <p>ECMWF, NOAA GFS, DWD ICON and ECMWF AIFS via Open-Meteo. Marine forecasts combine public wave and ocean models. Not every model publishes every variable — missing readings are shown as “—” and never estimated.</p>
+              <p>ECMWF, NOAA GFS, DWD ICON, ECMWF AIFS, UK Met Office and Environment Canada, via Open-Meteo. Marine forecasts combine public wave and ocean models. Not every model publishes every variable — missing readings are shown as “—” and never estimated.</p>
             </div>
           </section>
         </div>
@@ -2305,10 +2409,29 @@ type Tier = 'lead' | 'normal' | 'reference';
 type Neighbours = { before: number | null; after: number | null };
 type Row = { key: string; group: string; label: string; unit: string; tier: Tier; render: (data: Forecast | null, index: number, near: Neighbours) => ReactNode };
 
-const EMPTY_CELL = <span className="table-empty">—</span>;
+// Hatched rather than blank, so "nobody published this" never reads as calm.
+const EMPTY_CELL = <span className="table-empty" role="img" aria-label="no data">—</span>;
 function numberCell(data: Forecast | null, key: string, index: number, format: (value: number) => ReactNode) {
   const value = reading(data, key, index);
   return value === null ? EMPTY_CELL : format(value);
+}
+/** Temperature: the same edge-to-edge blend, kept to a wash so wind stays loudest. */
+function tintCell(data: Forecast | null, key: string, index: number, near: Neighbours) {
+  return numberCell(data, key, index, value => {
+    const here = tempTone(value).tint;
+    const edge = (at: number | null) => {
+      const neighbour = at === null ? null : reading(data, key, at);
+      return neighbour === null ? here : mixHex(here, tempTone(neighbour).tint);
+    };
+    return (
+      <span
+        className="tint-fill"
+        style={{ background: `linear-gradient(90deg, ${edge(near.before)}3a, ${here}3a 45%, ${here}3a 55%, ${edge(near.after)}3a)` }}
+      >
+        {Math.round(value)}°
+      </span>
+    );
+  });
 }
 /**
  * A spectrum cell: the fill runs edge to edge, and each half fades towards the
@@ -2405,8 +2528,21 @@ function waveCell(data: Forecast | null, key: string, index: number, near: Neigh
 function windCell(data: Forecast | null, key: string, index: number, near: Neighbours) {
   return spectrumCell(data, key, index, near, windTone, value => value.toFixed(1));
 }
-function arrowCell(data: Forecast | null, key: string, index: number) {
-  return numberCell(data, key, index, value => <span className="table-arrow" style={{ transform: `rotate(${value}deg)` }}>↑</span>);
+/**
+ * Where it is heading as the arrow, where it comes from as the letters.
+ *
+ * The arrow used to point at the source, which is the opposite of every wind
+ * map, with nothing on screen saying so. Printing the source beside it means
+ * neither convention can be misread — and offshore is exactly the thing not to
+ * read backwards.
+ */
+function arrowCell(data: Forecast | null, key: string, index: number, offshore = false) {
+  return numberCell(data, key, index, value => (
+    <span className={`dir-cell${offshore ? ' offshore' : ''}`}>
+      <svg viewBox="0 0 16 16" width="17" height="17" style={{ transform: `rotate(${value + 180}deg)` }} aria-hidden="true"><path d="M8 1.5 12.8 14 8 11.2 3.2 14Z" fill="currentColor" /></svg>
+      <small>{cardinal(value)}</small>
+    </span>
+  ));
 }
 /**
  * The day's shape for one row, beside its label. Reading eight numbers to work
@@ -2442,30 +2578,26 @@ function anyOffshore(data: Forecast | null, indexes: number[]) {
 const WEATHER_ROWS: Row[] = [
   {
     key: 'wind_direction_10m',
-    group: 'AIR',
+    group: 'Air',
     label: 'Direction',
     unit: '',
     tier: 'lead',
-    render: (data, index) => numberCell(data, 'wind_direction_10m', index, value => (
-      <span className={`dir-cell${reading(data, OFFSHORE_KEY, index) === 1 ? ' offshore' : ''}`}>
-        <span className="table-arrow" style={{ transform: `rotate(${value}deg)` }}>↑</span>
-      </span>
-    )),
+    render: (data, index) => arrowCell(data, 'wind_direction_10m', index, reading(data, OFFSHORE_KEY, index) === 1),
   },
-  { key: 'wind_speed_10m', group: 'AIR', label: 'Wind', unit: 'kt', tier: 'lead', render: (data, index, near) => windCell(data, 'wind_speed_10m', index, near) },
-  { key: 'wind_gusts_10m', group: 'AIR', label: 'Gusts', unit: 'kt', tier: 'lead', render: (data, index, near) => windCell(data, 'wind_gusts_10m', index, near) },
+  { key: 'wind_speed_10m', group: 'Air', label: 'Wind', unit: 'kt', tier: 'lead', render: (data, index, near) => windCell(data, 'wind_speed_10m', index, near) },
+  { key: 'wind_gusts_10m', group: 'Air', label: 'Gusts', unit: 'kt', tier: 'lead', render: (data, index, near) => windCell(data, 'wind_gusts_10m', index, near) },
   {
     key: 'temperature_2m',
-    group: 'AIR',
-    label: 'Temperature',
+    group: 'Air',
+    label: 'Temp',
     unit: '°C',
     tier: 'normal',
-    render: (data, index, near) => spectrumCell(data, 'temperature_2m', index, near, tempTone, value => `${Math.round(value)}°`),
+    render: (data, index, near) => tintCell(data, 'temperature_2m', index, near),
   },
-  { key: 'pressure_msl', group: 'AIR', label: 'Pressure', unit: 'hPa', tier: 'reference', render: (data, index) => numberCell(data, 'pressure_msl', index, value => Math.round(value)) },
+  { key: 'pressure_msl', group: 'Air', label: 'Pressure', unit: 'hPa', tier: 'reference', render: (data, index) => numberCell(data, 'pressure_msl', index, value => Math.round(value)) },
   {
     key: 'precipitation',
-    group: 'AIR',
+    group: 'Air',
     label: 'Rain',
     unit: 'mm',
     tier: 'normal',
@@ -2476,7 +2608,7 @@ const WEATHER_ROWS: Row[] = [
      * states the amount, with the tint scaled to how much.
      */
     render: (data, index) => numberCell(data, 'precipitation', index, value => (value < 0.05
-      ? <span className="rain-cell dry" aria-label="no rain">◌</span>
+      ? <span className="rain-cell dry" aria-label="no rain">·</span>
       : (
         <span className="rain-cell wet" style={{ '--wet': `${Math.min(100, value * 45).toFixed(0)}%` } as CSSProperties}>
           <b>{value.toFixed(1)}</b>
@@ -2485,7 +2617,7 @@ const WEATHER_ROWS: Row[] = [
   },
   {
     key: 'cloud_cover',
-    group: 'AIR',
+    group: 'Air',
     label: 'Clouds',
     unit: '%',
     tier: 'reference',
@@ -2501,7 +2633,7 @@ const WEATHER_ROWS: Row[] = [
 const AGREEMENT_ROWS: Row[] = [
   {
     key: 'wind_speed_10m' + SPREAD_SUFFIX,
-    group: 'MODEL AGREEMENT',
+    group: 'Agreement',
     label: 'Wind spread',
     unit: 'kt',
     tier: 'normal',
@@ -2510,7 +2642,7 @@ const AGREEMENT_ROWS: Row[] = [
   },
   {
     key: 'wind_speed_10m' + COUNT_SUFFIX,
-    group: 'MODEL AGREEMENT',
+    group: 'Agreement',
     label: 'Models used',
     unit: `of ${MODEL_KEYS.length}`,
     tier: 'reference',
@@ -2520,22 +2652,22 @@ const AGREEMENT_ROWS: Row[] = [
 
 
 const MARINE_ROWS: Row[] = [
-  { key: 'wave_direction', group: 'SEA', label: 'Direction', unit: '', tier: 'normal', render: (data, index) => arrowCell(data, 'wave_direction', index) },
+  { key: 'wave_direction', group: 'Sea', label: 'Direction', unit: '', tier: 'normal', render: (data, index) => arrowCell(data, 'wave_direction', index) },
   {
     key: 'wave_height',
-    group: 'SEA',
+    group: 'Sea',
     label: 'Waves',
     unit: 'm',
     tier: 'lead',
     render: (data, index, near) => waveCell(data, 'wave_height', index, near),
   },
-  { key: 'wave_period', group: 'SEA', label: 'Period', unit: 's', tier: 'lead', render: (data, index) => numberCell(data, 'wave_period', index, value => value.toFixed(0)) },
-  { key: 'sea_surface_temperature', group: 'SEA', label: 'Water', unit: '°C', tier: 'normal', render: (data, index, near) => spectrumCell(data, 'sea_surface_temperature', index, near, tempTone, value => `${Math.round(value)}°`) },
-  { key: 'swell_wave_height', group: 'SEA', label: 'Swell', unit: 'm', tier: 'normal', render: (data, index, near) => spectrumCell(data, 'swell_wave_height', index, near, waveTone, value => value.toFixed(1)) },
-  { key: 'swell_wave_period', group: 'SEA', label: 'Swell period', unit: 's', tier: 'normal', render: (data, index) => numberCell(data, 'swell_wave_period', index, value => value.toFixed(0)) },
+  { key: 'wave_period', group: 'Sea', label: 'Period', unit: 's', tier: 'lead', render: (data, index) => numberCell(data, 'wave_period', index, value => value.toFixed(0)) },
+  { key: 'sea_surface_temperature', group: 'Sea', label: 'Water', unit: '°C', tier: 'normal', render: (data, index, near) => tintCell(data, 'sea_surface_temperature', index, near) },
+  { key: 'swell_wave_height', group: 'Sea', label: 'Swell', unit: 'm', tier: 'normal', render: (data, index, near) => spectrumCell(data, 'swell_wave_height', index, near, waveTone, value => value.toFixed(1)) },
+  { key: 'swell_wave_period', group: 'Sea', label: 'Swell period', unit: 's', tier: 'normal', render: (data, index) => numberCell(data, 'swell_wave_period', index, value => value.toFixed(0)) },
   {
     key: 'wind_wave_height',
-    group: 'SEA',
+    group: 'Sea',
     label: 'Wind wave',
     unit: 'm',
     tier: 'normal',
@@ -2547,7 +2679,7 @@ const MARINE_ROWS: Row[] = [
   },
   {
     key: 'wave_height' + SPREAD_SUFFIX,
-    group: 'SEA',
+    group: 'Sea',
     label: 'Model split',
     unit: 'm',
     tier: 'reference',
@@ -2559,109 +2691,110 @@ const MARINE_ROWS: Row[] = [
      */
     render: (data, index) => numberCell(data, 'wave_height' + SPREAD_SUFFIX, index, value => value.toFixed(2)),
   },
-  { key: 'ocean_current_velocity', group: 'SEA', label: 'Current', unit: 'km/h', tier: 'reference', render: (data, index) => numberCell(data, 'ocean_current_velocity', index, value => value.toFixed(2)) },
-  { key: 'sea_level_height_msl', group: 'SEA', label: 'Sea level', unit: 'm', tier: 'reference', render: (data, index) => numberCell(data, 'sea_level_height_msl', index, value => value.toFixed(2)) },
+  { key: 'ocean_current_velocity', group: 'Sea', label: 'Current', unit: 'km/h', tier: 'reference', render: (data, index) => numberCell(data, 'ocean_current_velocity', index, value => value.toFixed(2)) },
+  { key: 'sea_level_height_msl', group: 'Sea', label: 'Sea level', unit: 'm', tier: 'reference', render: (data, index) => numberCell(data, 'sea_level_height_msl', index, value => value.toFixed(2)) },
 ];
 
 const MODEL_WIND_ROWS: Row[] = MODEL_KEYS.map(model => ({
   key: `${MODEL_ROW_PREFIX}${model}:wind_speed_10m`,
-  group: 'MODELS · WIND',
+  group: 'Wind by model',
   label: model,
   unit: MODEL_META[model].provider,
   tier: 'normal',
   render: (data, index, near) => windCell(data, `${MODEL_ROW_PREFIX}${model}:wind_speed_10m`, index, near),
 }));
 
-const COLUMN_WIDTH = 62;
+const COLUMN_WIDTH = 58;
 
-function ReadingTable({ data, columns, ensembleDays, focusDate, nowIndex, rows: candidates, badge, eyebrow, eyebrowTone, eyebrowTitle, title, subject, footnote, action, onVisibleDate }: {
+/** Rows whose shape means something, and whose name leaves room for it. */
+const SHAPED = new Set(['wind_speed_10m', 'wind_gusts_10m', 'temperature_2m', 'pressure_msl', 'wave_height', 'swell_wave_height', 'ocean_current_velocity']);
+
+type Column = { index: number; date: string; night: boolean; current: boolean; dayStart: boolean; suits: boolean };
+
+/**
+ * One row of readings. Memoised because the table is some three thousand cells
+ * and following a scroll from day to day re-renders everything around it.
+ */
+const RowCells = memo(function RowCells({ data, row, columns }: { data: Forecast | null; row: Row; columns: Column[] }) {
+  return columns.map((column, position) => (
+    <div
+      className={`table-cell ${row.tier}${column.night ? ' night' : ''}${column.current ? ' current' : ''}${column.dayStart ? ' day-start' : ''}`}
+      key={column.index}
+    >
+      {row.render(data, column.index, {
+        before: position > 0 ? columns[position - 1].index : null,
+        after: position < columns.length - 1 ? columns[position + 1].index : null,
+      })}
+    </div>
+  ));
+});
+
+function ReadingTable({ data, columns, ensembleDays, shapeDate, jump, nowIndex, rows: candidates, subject, footnote, onVisibleDate }: {
   data: Forecast | null;
   columns: { index: number; date: string }[];
   ensembleDays: Set<string>;
-  focusDate?: string;
+  /** The day whose shape the little lines beside the labels trace. */
+  shapeDate?: string;
+  /** A request to go to a day: a new object each time, so asking twice works twice. */
+  jump: { date: string } | null;
   nowIndex: number;
   rows: Row[];
-  badge: string;
-  eyebrow: string;
-  eyebrowTone?: string;
-  eyebrowTitle?: string;
-  title: string;
   subject: string;
   footnote?: { group: string; text: string };
-  action?: ReactNode;
   onVisibleDate?: (date: string) => void;
 }) {
   const header = useRef<HTMLDivElement | null>(null);
   const headerGrid = useRef<HTMLDivElement | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   const indexes = useMemo(() => columns.map(column => column.index), [columns]);
+  const shapeIndexes = useMemo(() => indexesForDate(data, shapeDate), [data, shapeDate]);
 
-  /**
-   * The dates and hours live in their own strip, scrolled sideways in step with
-   * the body below it.
-   *
-   * They used to share one box that scrolled both ways, which is what let the
-   * header stay put — and it also swallowed the page. A finger anywhere over the
-   * table drove the table's own scroll instead of the page, so you could not get
-   * back up, and reaching the table before it filled the screen left you reading
-   * a quarter-height grid. With the vertical scroll gone the page behaves
-   * normally and the strip pins to the top of the viewport instead.
-   */
   /**
    * Only the body scrolls; the header strip is shifted to match.
    *
-   * Two scrollers syncing each other's scrollLeft is the obvious approach and a
-   * poor one: each write fires the other's scroll event, so it needs a guard
-   * flag, and a dropped frame leaves the two out of step. One scroller and a
-   * transform cannot desynchronise, and it never re-renders — the transform is
-   * written straight to the node.
+   * The dates and hours live in their own strip so they can pin to the top of
+   * the page while the page itself does the vertical scrolling. Two scrollers
+   * syncing each other's scrollLeft needs a guard flag and drifts on a dropped
+   * frame; one scroller and a transform cannot, and it never re-renders.
    */
   const followHeader = (left: number) => {
     const grid = headerGrid.current;
     if (grid) grid.style.transform = `translateX(${-left}px)`;
   };
   /**
-   * The day chips follow the scroll, not just the other way round.
-   *
-   * Tapping a date jumps the table to it, but scrolling on from there left the
-   * old chip lit — the strip claimed you were on Friday while the columns under
-   * your thumb were Sunday's. Whatever is actually in view is what is marked.
-   *
-   * The label column is pinned over the first 104px, so the leading column not
-   * hidden behind it is the one the reader is on.
+   * The day chips follow the scroll, not just the other way round. The label
+   * column is pinned over the left edge, so the leading column not hidden
+   * behind it is the one the reader is on.
    */
   const onBodyScroll = (event: React.UIEvent<HTMLDivElement>) => {
     const left = event.currentTarget.scrollLeft;
     followHeader(left);
     if (!onVisibleDate) return;
-    const column = columns[Math.min(columns.length - 1, Math.ceil(left / COLUMN_WIDTH))];
+    // Half a column of slack: a jump can land a fraction short of the edge.
+    const column = columns[Math.min(columns.length - 1, Math.floor(left / COLUMN_WIDTH + 0.5))];
     if (column) onVisibleDate(column.date);
   };
 
   /**
-   * Measured from the boxes themselves rather than offsetLeft: the day headers
-   * are sticky, so their offsetParent is not the scroll box and offsetLeft
-   * answers a different question than the one being asked.
+   * Runs for a tap only, never for a scroll. It used to follow the lit day, and
+   * since scrolling lights the day too, dragging back across midnight threw the
+   * table a whole day to the left.
    *
    * The jump is instant. `behavior: 'smooth'` was silently doing nothing here,
-   * which is also what it does for anyone who has asked for reduced motion —
-   * a jump that only sometimes happens is worse than one that always does.
+   * which is also what it does for anyone who has asked for reduced motion.
    */
   useEffect(() => {
     const box = scroller.current;
-    if (!box || !focusDate) return;
-    const target = header.current?.querySelector<HTMLElement>(`[data-day-start="${focusDate}"]`);
-    if (!target) return;
-    const label = box.querySelector<HTMLElement>('.table-label');
-    const gutter = label ? label.getBoundingClientRect().width : 0;
-    const delta = target.getBoundingClientRect().left - box.getBoundingClientRect().left - gutter;
-    const left = Math.max(0, box.scrollLeft + delta);
-    box.scrollLeft = left;
-    followHeader(left);
-  }, [focusDate]);
+    if (!box || !jump) return;
+    const at = columns.findIndex(column => column.date === jump.date);
+    if (at < 0) return;
+    box.scrollLeft = at * COLUMN_WIDTH;
+    followHeader(box.scrollLeft);
+    // Deliberately not on `columns`: a refresh must not drag the reader back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jump]);
 
-  const night = new Set(indexes.filter(index => reading(data, 'is_day', index) === 0));
-  const rows = candidates.filter(row => hasVisibleData(data, row.key, indexes));
+  const rows = useMemo(() => candidates.filter(row => hasVisibleData(data, row.key, indexes)), [candidates, data, indexes]);
   const missing = candidates.filter(row => !rows.includes(row));
   const missingCopy = [...new Set(missing.map(row => row.group))].map(group => {
     const absent = missing.filter(row => row.group === group);
@@ -2678,99 +2811,95 @@ function ReadingTable({ data, columns, ensembleDays, focusDate, nowIndex, rows: 
     else spans.push({ date: column.date, from: position, count: 1 });
   });
 
-  const current = indexes.includes(nowIndex)
-    ? nowIndex
-    : indexes.reduce<number | null>((best, index) => (
-      index <= nowIndex && (best === null || index > best) ? index : best), null);
+  const marked = useMemo<Column[]>(() => {
+    const now = indexes.includes(nowIndex)
+      ? nowIndex
+      : indexes.reduce<number | null>((best, index) => (
+        index <= nowIndex && (best === null || index > best) ? index : best), null);
+    return columns.map((column, position) => ({
+      ...column,
+      night: reading(data, 'is_day', column.index) === 0,
+      current: column.index === now,
+      dayStart: position > 0 && columns[position - 1].date !== column.date,
+      suits: reading(data, MATCH_KEY, column.index) === 1,
+    }));
+  }, [columns, data, indexes, nowIndex]);
 
+  if (!rows.length || !columns.length) {
+    return <p className="notice">{subject} publishes no data for this range.</p>;
+  }
+  const grid = { '--cols': columns.length, '--col': `${COLUMN_WIDTH}px` } as CSSProperties;
   return (
-    <section className="forecast-card">
-      <div className="section-title">
-        <div><p className={`eyebrow${eyebrowTone ? ` lead-${eyebrowTone}` : ''}`} title={eyebrowTitle}>{eyebrow}</p><h2>{title}</h2></div>
-        <div className="section-actions">{action}<span className="live-badge">{badge}</span></div>
-      </div>
-      {rows.length && columns.length ? (
-        <>
-        <div className="table-head-strip" ref={header}>
-          <div className="table-grid" ref={headerGrid} style={{ '--cols': columns.length } as CSSProperties}>
-            <div className="table-day table-label corner"><b>DATE</b></div>
-            {spans.map(span => {
-              const label = dayLabel(span.date);
-              return (
-                <div
-                  className={`table-day${span.from === 0 ? '' : ' day-start'}`}
-                  data-day-start={span.date}
-                  style={{ gridColumn: `span ${span.count}` }}
-                  key={span.date}
-                >
-                  {/* Pinned inside its own span, so the date stays put while you
-                      scroll through that day's hours rather than sliding away. */}
-                  <span className="day-name">
-                    <b>{label.dow}</b> {label.date}
-                    {ensembleDays.has(span.date) && <i title="NOAA GEFS ensemble mean">ENS</i>}
-                  </span>
-                </div>
-              );
-            })}
-
-            <div className="table-head table-label corner"><b>LOCAL TIME</b></div>
-            {columns.map((column, position) => (
+    <div className="reading-table">
+      <div className="table-head-strip" ref={header}>
+        <div className="table-grid" ref={headerGrid} style={grid}>
+          <div className="table-day table-label corner" />
+          {spans.map(span => {
+            const label = dayLabel(span.date);
+            return (
               <div
-                className={`table-head${night.has(column.index) ? ' night' : ''}${column.index === current ? ' current' : ''}${reading(data, MATCH_KEY, column.index) === 1 ? ' suits' : ''}${spans.some(span => span.from === position && position > 0) ? ' day-start' : ''}`}
-                key={column.index}
+                className={`table-day${span.from === 0 ? '' : ' day-start'}`}
+                style={{ gridColumn: `span ${span.count}` }}
+                key={span.date}
               >
-                {formatHour(data?.hourly?.time?.[column.index])}
-                {night.has(column.index) && <em aria-label="after dark">☾</em>}
+                {/* Pinned inside its own span, so the date stays put while you
+                    scroll through that day's hours rather than sliding away. */}
+                <span className="day-name">
+                  <b>{label.dow}</b> {label.date}
+                  {ensembleDays.has(span.date) && <i title="NOAA GEFS ensemble mean">long range</i>}
+                </span>
               </div>
-            ))}
-          </div>
+            );
+          })}
+
+          <div className="table-head table-label corner">Local time</div>
+          {marked.map(column => (
+            <div
+              className={`table-head${column.night ? ' night' : ''}${column.current ? ' current' : ''}${column.suits ? ' suits' : ''}${column.dayStart ? ' day-start' : ''}`}
+              key={column.index}
+            >
+              {formatHour(data?.hourly?.time?.[column.index])}
+            </div>
+          ))}
         </div>
-        <div className="table-body" ref={scroller} onScroll={onBodyScroll}>
-          <div className="table-grid" style={{ '--cols': columns.length } as CSSProperties}>
-            {rows.map((row, rowPosition) => (
-              <Fragment key={row.key}>
-                {row.group !== rows[rowPosition - 1]?.group && <>
-                  <div className="table-group table-label"><span>{row.group}</span></div>
-                  {columns.map(column => <div className="table-group-fill" key={column.index} />)}
-                </>}
-                <div className="table-row">
-                  <div className={`table-label ${row.tier}`}>
-                    <span className="label-text"><b>{row.label}</b><small>{row.unit}</small></span>
-                    <Sparkline data={data} seriesKey={row.key} indexes={indexes} tier={row.tier} />
-                  </div>
-                  {columns.map((column, position) => (
-                    <div
-                      className={`table-cell ${row.tier}${night.has(column.index) ? ' night' : ''}${column.index === current ? ' current' : ''}${spans.some(span => span.from === position && position > 0) ? ' day-start' : ''}`}
-                      key={column.index}
-                    >
-                      {row.render(data, column.index, {
-                        before: position > 0 ? columns[position - 1].index : null,
-                        after: position < columns.length - 1 ? columns[position + 1].index : null,
-                      })}
-                    </div>
-                  ))}
-                </div>
-              </Fragment>
-            ))}
-          </div>
+      </div>
+      <div className="table-body" ref={scroller} onScroll={onBodyScroll}>
+        <div className="table-grid" style={grid}>
+          {rows.map((row, rowPosition) => (
+            <Fragment key={row.key}>
+              {row.group !== rows[rowPosition - 1]?.group && <>
+                <div className="table-group table-label">{row.group}</div>
+                <div className="table-group-fill" />
+              </>}
+              <div className={`table-label ${row.tier}`}>
+                <span className="label-text"><b>{row.label}</b><small>{row.unit}</small></span>
+                {SHAPED.has(row.key) && <Sparkline data={data} seriesKey={row.key} indexes={shapeIndexes} tier={row.tier} />}
+              </div>
+              <RowCells data={data} row={row} columns={marked} />
+            </Fragment>
+          ))}
         </div>
-        </>
-      ) : (
-        <p className="notice">{subject} publishes no data for this range.</p>
-      )}
-      {rows.length > 0 && missingCopy.length > 0 && (
-        <p className="data-note">Across this range: {missingCopy.join('; ')}.</p>
-      )}
-      {rows.length > 0 && anyOffshore(data, indexes) && (
-        <p className="data-note offshore-note">
-          <span className="offshore-dot" aria-hidden="true" />
-          Offshore — the wind is blowing from the shore out to sea.
-        </p>
-      )}
-      {footnote && rows.some(row => row.group === footnote.group) && (
-        <p className="data-note">{footnote.text}</p>
-      )}
-    </section>
+      </div>
+      <div className="table-notes">
+        <p>Arrows show where wind and waves are heading, letters where they come from.
+          {anyOffshore(data, indexes) && <> <span className="offshore-key">Orange</span> is offshore: blowing from the shore out to sea.</>}</p>
+        {missingCopy.length > 0 && <p>Not published for this range: {missingCopy.join('; ')}.</p>}
+        {footnote && rows.some(row => row.group === footnote.group) && <p>{footnote.text}</p>}
+      </div>
+    </div>
+  );
+}
+
+/** The page's own outline while the first forecast loads, so nothing jumps when it lands. */
+function LoadingForecast() {
+  return (
+    <div className="skeleton" role="status" aria-label="Loading forecast">
+      <div className="bone tall" />
+      <div className="bone line" />
+      <div className="bone-row">{[0, 1, 2, 3].map(at => <div className="bone chip-bone" key={at} />)}</div>
+      <div className="bone-row">{[0, 1, 2, 3, 4].map(at => <div className="bone day-bone" key={at} />)}</div>
+      <div className="bone table-bone" />
+    </div>
   );
 }
 
@@ -2779,7 +2908,7 @@ function MapView({ location }: { location: Location }) {
   const bbox = `${location.longitude - span},${location.latitude - span},${location.longitude + span},${location.latitude + span}`;
   return (
     <section className="view-page map-page">
-      <div className="view-heading"><p className="eyebrow">FORECAST MAP</p><h1>Explore the area</h1><p>The map marks the exact point the forecast is calculated for. Search a place to move it.</p></div>
+      <div className="view-heading"><h2>Where this forecast is for</h2><p>The pin is the exact point being calculated. Change the location at the top to move it.</p></div>
       <div className="map-frame">
         <iframe
           title={`Map of ${location.name}`}
@@ -2787,9 +2916,9 @@ function MapView({ location }: { location: Location }) {
           referrerPolicy="no-referrer"
           src={`https://www.openstreetmap.org/export/embed.html?bbox=${encodeURIComponent(bbox)}&layer=mapnik&marker=${location.latitude},${location.longitude}`}
         />
-        <div className="map-pin"><span aria-hidden="true">⌖</span><b>{location.name}</b></div>
+        <div className="map-pin"><Icon name="pin" size={40} filled /><b>{location.name}</b></div>
       </div>
-      <p className="data-note">Map data © OpenStreetMap contributors. Weather overlays are not part of this build.</p>
+      <p className="hint">Map data © OpenStreetMap contributors.</p>
     </section>
   );
 }
@@ -2802,130 +2931,112 @@ function MapView({ location }: { location: Location }) {
  * storage so this page can say what is actually true rather than assuring you
  * of notifications that were refused months ago and never arrive.
  */
-function PlansView({ sessions, past, data, profiles, onAdd, onEdit, onRemove }: {
+function PlansView({ sessions, past, data, profiles, location, onAdd, onEdit, onRemove, onVisit }: {
   sessions: Session[];
   past: Session[];
   data: Forecast | null;
   profiles: Profile[];
+  location: Location;
   onAdd: () => void;
   onEdit: (session: Session) => void;
   onRemove: (id: string) => void;
+  onVisit: (place: Location) => void;
 }) {
   const notify = readStorage(NOTIFY_STATE_KEY);
+  const removeButton = (session: Session) => (
+    <button type="button" className="remove-button" onClick={() => onRemove(session.id)} aria-label={`Remove ${session.label} on ${session.date}`}><Icon name="close" size={18} /></button>
+  );
+  const headOf = (session: Session) => {
+    const day = dayLabel(session.date);
+    return `${session.label} · ${day.dow} ${day.date}${session.time ? ` · ${session.time}` : ''}`;
+  };
   return (
     <section className="view-page">
       <div className="view-heading">
-        <p className="eyebrow">IN THE DIARY</p>
-        <h1>Planned sessions</h1>
-        <p>Each one is watched against the forecast. You are told when it turns, either way.</p>
+        <h2>Planned sessions</h2>
+        <p>Each one is checked against the forecast, and you hear about it when it turns, for better or worse.</p>
       </div>
 
       {notify === 'denied' && (
-        <p className="notice" role="alert">
-          Notifications are blocked, so these are only checked while you have the app open.
-          Turn them on for WeatherDeck in Android settings to be told when a session changes.
+        <p className="notice warn" role="alert">
+          <Icon name="warn" size={18} />
+          <span>Notifications are blocked, so sessions are only checked while the app is open.
+            Turn them on for WeatherDeck in Android settings.</span>
         </p>
       )}
-      {notify === 'granted' && sessions.length > 0 && (
-        <p className="notice quiet">Alerts are on. Checked a few times a day, and only worth a buzz when something moves.</p>
-      )}
 
-      <button type="button" className="primary-action" onClick={onAdd}>+ Plan a session</button>
+      <button type="button" className="primary-action" onClick={onAdd}><Icon name="plus" size={20} />Plan a session</button>
 
       {sessions.length === 0 && past.length === 0 && (
-        <p className="notice">Nothing planned. Add a date, an activity and — if you know it — the hour you mean to be on the water.</p>
+        <div className="empty-state small">
+          <Icon name="plans" size={40} />
+          <p>Nothing planned yet. Add a date and an activity, and the hour if you know when you will be on the water.</p>
+        </div>
       )}
 
       {sessions.map(session => {
         const profile = profiles.find(entry => entry.key === session.profile);
         if (!profile) return null;
+        if (!samePlace(session.place, location)) {
+          return (
+            <article className="session-row far" key={session.id}>
+              <button type="button" className="session-body" onClick={() => onVisit(session.place)}>
+                <span className="plan-head">{headOf(session)}</span>
+                <strong>In {session.place.name}</strong>
+                <small>Still checked in the background. Tap to open {session.place.name} and see how it looks.</small>
+              </button>
+              {removeButton(session)}
+            </article>
+          );
+        }
         const now = sessionReading(data, session, profile);
         const state = sessionState(session, now);
         const reach = coversDate(data, session.date);
-        const agreement = agreementOn(data, session.date);
-        const moved = (was: number | null, is: number | null, digits: number, unit: string) =>
+        const about = describeSession(data, session, now, state, profiles);
+        const at = indexAtHour(data, session.date, session.time);
+        const agreement = agreementOver(data, at === null ? indexesForDate(data, session.date) : [at]);
+        const moved = (was: number | null, is: number | null, digits: number, name: string) =>
           (was === null || is === null || Math.abs(was - is) < (digits ? 0.05 : 0.5)
             ? null
-            : `${unit} ${was.toFixed(digits)} → ${is.toFixed(digits)}`);
+            : `${name} ${was.toFixed(digits)} to ${is.toFixed(digits)}`);
+        const change = clauses(moved(session.wind, now.wind, 0, 'wind'), moved(session.wave, now.wave, 1, 'sea'));
         return (
-          <article className={`session-row ${reach ? state : 'far'}`} key={session.id}>
+          <article className={`session-row ${reach ? about.tone : 'far'}`} key={session.id}>
             <button type="button" className="session-body" onClick={() => onEdit(session)}>
-              <p className="plan-head">
-                {session.label.toUpperCase()} · {dayLabel(session.date).dow} {dayLabel(session.date).date}
-                {session.time ? ` · ${session.time}` : ''}
-              </p>
+              <span className="plan-head">{headOf(session)}</span>
               {reach ? (
                 <>
-                  <strong>
-                    {stateHeadline(session, now, state).lead}
-                    {stateHeadline(session, now, state).aside && (
-                      <span> · {stateHeadline(session, now, state).aside}</span>
-                    )}
-                  </strong>
-                  <small>
-                    {clauses(
-                      session.time ? `at ${session.time}` : null,
-                      (session.time ? now.waveAtHour : now.wave) === null
-                        ? null : `sea ${(session.time ? now.waveAtHour : now.wave)!.toFixed(1)} m`,
-                      (session.time ? now.windAtHour : now.wind) === null
-                        ? null : `${(session.time ? now.windAtHour : now.wind)!.toFixed(0)} kt`,
-                    ) || 'no readings yet'}
-                  </small>
-                  {state === 'off' && (() => {
-                    // The named hour's own reason first: when the day around it is
-                    // fine, the day-level answer would be blank and the card would
-                    // look simply wrong.
-                    const why = session.time
-                      ? hourReason(data, session.date, session.time, profile.limits)
-                      : bindingReason(data, session.date, profile);
-                    return why ? <small className="plan-why">{session.time ? why : `held back by ${why}`}</small> : null;
-                  })()}
-                  {clauses(moved(session.wave, now.wave, 1, 'sea'), moved(session.wind, now.wind, 0, 'wind')) && (
-                    <small className="plan-change">
-                      since {dayLabel(localDateOf(session.setAt)).dow}:{' '}
-                      {clauses(moved(session.wave, now.wave, 1, 'sea'), moved(session.wind, now.wind, 0, 'wind'))}
-                    </small>
-                  )}
-                  {agreement.split && (
-                    <small className="plan-split">
-                      models split on {clauses(
-                        agreement.wave !== null && agreement.wave >= SPLIT_WAVE_M ? `sea by ${agreement.wave.toFixed(1)} m` : null,
-                        agreement.wind !== null && agreement.wind >= SPLIT_WIND_KT ? `wind by ${agreement.wind.toFixed(0)} kt` : null,
-                      )} — look again nearer the day
-                    </small>
-                  )}
+                  <strong>{about.lead}{about.aside && <span>{about.aside}</span>}</strong>
+                  {about.why && <small className="plan-why">{about.why}</small>}
+                  <small className="sentence">{about.readings || 'No readings yet'}</small>
+                  {change && <small>Since {dayLabel(localDateOf(session.setAt)).dow}: {change}</small>}
+                  <AgreementNote agreement={agreement} />
                 </>
               ) : (
                 <>
                   <strong>Waiting for a forecast</strong>
-                  <small>
-                    No model reaches this day yet — they run about two weeks out. You will be told
-                    as soon as the first one does, and daily after that.
-                  </small>
+                  <small>Forecasts reach about two weeks ahead. You will be told when the first one covers this day.</small>
                 </>
               )}
             </button>
-            <button type="button" className="remove-button" onClick={() => onRemove(session.id)} aria-label={`Remove ${session.label} on ${session.date}`}>×</button>
+            {removeButton(session)}
           </article>
         );
       })}
 
       {past.length > 0 && (
         <>
-          <p className="eyebrow past-heading">BEEN AND GONE</p>
+          <h3 className="past-heading">Been and gone</h3>
           {past.map(session => (
             <article className="session-row past" key={session.id}>
-              <div className="session-body">
-                <p className="plan-head">
-                  {session.label.toUpperCase()} · {dayLabel(session.date).dow} {dayLabel(session.date).date}
-                  {session.time ? ` · ${session.time}` : ''}
-                </p>
-                <small>No longer watched.</small>
-              </div>
-              <button type="button" className="remove-button" onClick={() => onRemove(session.id)} aria-label={`Remove ${session.label} on ${session.date}`}>×</button>
+              <div className="session-body"><span className="plan-head">{headOf(session)}</span></div>
+              {removeButton(session)}
             </article>
           ))}
         </>
+      )}
+      {notify === 'granted' && sessions.length > 0 && (
+        <p className="hint">Alerts are on. Sessions are checked a few times a day.</p>
       )}
     </section>
   );
@@ -2934,22 +3045,22 @@ function PlansView({ sessions, past, data, profiles, onAdd, onEdit, onRemove }: 
 function SavedView({ favorites, onSelect, onGps, onRemove, gpsError }: { favorites: Location[]; onSelect: (location: Location) => void; onGps: () => void; onRemove: (location: Location) => void; gpsError: string }) {
   return (
     <section className="view-page">
-      <div className="view-heading"><p className="eyebrow">QUICK ACCESS</p><h1>Saved spots</h1><p>Your favorite forecasts stay on this device.</p></div>
-      <button type="button" className="saved-location gps" onClick={onGps}>
-        <span aria-hidden="true">◎</span>
-        <div><b>Current location</b><small>Use GPS coordinates</small></div>
-        <i aria-hidden="true">›</i>
-      </button>
-      {gpsError && <p className="notice" role="alert">{gpsError}</p>}
-      {favorites.length === 0 && <p className="notice">No saved spots yet. Tap the star next to a location name to keep it here.</p>}
+      <div className="view-heading"><h2>Saved spots</h2><p>Kept on this phone. Tap one to see its forecast.</p></div>
+      <div className="saved-row">
+        <button type="button" className="saved-location" onClick={onGps}>
+          <Icon name="gps" />
+          <span><b>Current location</b><small>Uses GPS</small></span>
+        </button>
+      </div>
+      {gpsError && <p className="notice warn" role="alert"><Icon name="warn" size={18} /><span>{gpsError}</span></p>}
+      {favorites.length === 0 && <p className="hint">No saved spots yet. Tap the star beside a location's name to keep it here.</p>}
       {favorites.map(favorite => (
         <div className="saved-row" key={locationId(favorite)}>
           <button type="button" className="saved-location" onClick={() => onSelect(favorite)}>
-            <span aria-hidden="true">☆</span>
-            <div><b>{favorite.name}</b><small>{favorite.country ? `${favorite.country} · ` : ''}{favorite.latitude.toFixed(2)}, {favorite.longitude.toFixed(2)}</small></div>
-            <i aria-hidden="true">›</i>
+            <Icon name="pin" />
+            <span><b>{favorite.name}</b><small>{favorite.country || `${favorite.latitude.toFixed(2)}, ${favorite.longitude.toFixed(2)}`}</small></span>
           </button>
-          <button type="button" className="remove-button" onClick={() => onRemove(favorite)} aria-label={`Remove ${favorite.name}`}>×</button>
+          <button type="button" className="remove-button" onClick={() => onRemove(favorite)} aria-label={`Remove ${favorite.name}`}><Icon name="close" size={18} /></button>
         </div>
       ))}
     </section>

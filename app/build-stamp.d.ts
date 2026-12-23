@@ -7,5 +7,9 @@ declare const __BUILD__: string;
  * a project that runs in a browser and asks Node for exactly one string.
  */
 declare module 'node:child_process' {
-  export function execSync(command: string, options: { encoding: 'utf8' }): string;
+  export function execFileSync(
+    file: string,
+    args: string[],
+    options: { encoding: 'utf8'; stdio: ['ignore', 'pipe', 'ignore'] },
+  ): string;
 }

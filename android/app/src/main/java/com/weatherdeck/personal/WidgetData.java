@@ -33,6 +33,10 @@ final class WidgetData {
     private static final String KEY_WIND_HIGH = "windHigh";
     private static final String KEY_WAVE_LOW = "waveLow";
     private static final String KEY_WAVE_HIGH = "waveHigh";
+    /** Today's wind hour by hour, comma separated, with nothing between the commas for a gap. */
+    private static final String KEY_WIND_HOURS = "windHours";
+    private static final String KEY_OFFSET = "utcOffset";
+    private static final String KEY_DAY = "day";
     private static final String KEY_CODE = "weatherCode";
     private static final String KEY_IS_DAY = "isDay";
     private static final String KEY_UPDATED = "updatedAt";
@@ -44,6 +48,11 @@ final class WidgetData {
     final double tempLow, tempHigh;
     final double windLow, windHigh;
     final double waveLow, waveHigh;
+    /** Twenty-four readings from midnight, NaN where there is none. */
+    final double[] windHours;
+    final int offsetSeconds;
+    /** The date these readings are for, at the spot itself. */
+    final String day;
     final int weatherCode;
     final boolean isDay;
     final long updatedAt;
@@ -56,6 +65,9 @@ final class WidgetData {
         windHigh = readDouble(prefs, KEY_WIND_HIGH);
         waveLow = readDouble(prefs, KEY_WAVE_LOW);
         waveHigh = readDouble(prefs, KEY_WAVE_HIGH);
+        windHours = readHours(prefs.getString(KEY_WIND_HOURS, ""));
+        offsetSeconds = prefs.getInt(KEY_OFFSET, 0);
+        day = prefs.getString(KEY_DAY, "");
         weatherCode = prefs.getInt(KEY_CODE, -1);
         isDay = prefs.getBoolean(KEY_IS_DAY, true);
         updatedAt = prefs.getLong(KEY_UPDATED, 0L);
@@ -88,6 +100,29 @@ final class WidgetData {
         }
     }
 
+    private static double[] readHours(String raw) {
+        double[] hours = new double[24];
+        String[] parts = raw.split(",", -1);
+        for (int i = 0; i < hours.length; i++) {
+            try {
+                hours[i] = i < parts.length ? Double.parseDouble(parts[i]) : MISSING;
+            } catch (NumberFormatException gap) {
+                hours[i] = MISSING;
+            }
+        }
+        return hours;
+    }
+
+    private static String writeHours(JSONObject hourly) {
+        JSONArray series = hourly == null ? null : hourly.optJSONArray("wind_speed_10m");
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < 24; i++) {
+            if (i > 0) text.append(',');
+            if (series != null && i < series.length() && !series.isNull(i)) text.append(series.optDouble(i));
+        }
+        return text.toString();
+    }
+
     private static void writeDouble(SharedPreferences.Editor editor, String key, double value) {
         if (Double.isNaN(value)) editor.remove(key);
         else editor.putString(key, Double.toString(value));
@@ -118,6 +153,12 @@ final class WidgetData {
             writeDouble(editor, KEY_WIND_LOW, wind[0]);
             writeDouble(editor, KEY_WIND_HIGH, wind[1]);
 
+            editor.putString(KEY_WIND_HOURS, writeHours(hourly));
+            editor.putInt(KEY_OFFSET, forecast.optInt("utc_offset_seconds", 0));
+            JSONArray stamps = hourly == null ? null : hourly.optJSONArray("time");
+            String first = stamps == null ? "" : stamps.optString(0, "");
+            editor.putString(KEY_DAY, first.length() >= 10 ? first.substring(0, 10) : "");
+
             JSONObject current = forecast.optJSONObject("current");
             if (current != null) {
                 editor.putInt(KEY_CODE, current.optInt("weather_code", -1));
@@ -135,9 +176,11 @@ final class WidgetData {
             double[] wave = range(marine.optJSONObject("hourly"), "wave_height");
             writeDouble(editor, KEY_WAVE_LOW, wave[0]);
             writeDouble(editor, KEY_WAVE_HIGH, wave[1]);
-        } catch (IOException | JSONException failure) {
+        } catch (Refused | JSONException inland) {
             // Inland points legitimately have no waves; leave the range absent.
             editor.remove(KEY_WAVE_LOW).remove(KEY_WAVE_HIGH);
+        } catch (IOException unreachable) {
+            // A dropped connection says nothing about the sea. Keep the last reading.
         }
         editor.apply();
     }
@@ -160,12 +203,20 @@ final class WidgetData {
         return new double[]{low, high};
     }
 
+    /** The service answered and declined: a bad point, not a bad connection. */
+    static final class Refused extends IOException {
+        Refused(int status) {
+            super("HTTP " + status);
+        }
+    }
+
     static JSONObject fetch(String url) throws IOException, JSONException {
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         connection.setConnectTimeout(TIMEOUT_MS);
         connection.setReadTimeout(TIMEOUT_MS);
         connection.setRequestProperty("Accept", "application/json");
         try {
+            if (connection.getResponseCode() == 400) throw new Refused(400);
             if (connection.getResponseCode() / 100 != 2) {
                 throw new IOException("HTTP " + connection.getResponseCode());
             }

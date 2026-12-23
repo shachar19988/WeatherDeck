@@ -19,13 +19,10 @@ import org.json.JSONObject;
  * Watches a day the user has marked for an activity and says something when the
  * forecast for it turns.
  *
- * The rules are not reimplemented here. The interface writes its thresholds out
- * as plain numbers when the day is marked, and this only applies them, so there
- * is one definition of what "suits sailing" means and Java is not a second
- * opinion. What it cannot apply is offshore wind, which needs the coastline
- * probe the interface holds — so the count here can be a little generous, and
- * the notification says to open the app rather than pretending to be the last
- * word.
+ * What counts as suitable is decided by the interface, which writes its
+ * thresholds out as plain numbers with each session. PlanRules applies them the
+ * way the planner does and PlanForecast reads the same models, so what a
+ * notification says and what the app shows on opening it are the same answer.
  *
  * It runs on the widget's existing three-hourly refresh. No scheduler, no extra
  * wakeups, and nothing at all unless a day is actually marked.
@@ -43,12 +40,17 @@ final class PlanWatch {
     /** Twice a day. Inexact, so Android is free to batch it with other wake-ups. */
     private static final long INTERVAL_MS = android.app.AlarmManager.INTERVAL_HALF_DAY;
 
-    /** Kept in step with WAVE_MODELS in the interface; see the note there. */
-    private static final String WAVE_MODELS = "ecmwf_wam025,gwam,ewam,ncep_gfswave016,meteofrance_wave";
-
     static final String KEY_PLAN = "events";
     /** Per session, so one trip going quiet cannot mask another one turning. */
     private static final String LAST_HOURS_PREFIX = "lastHours:";
+    /**
+     * What a baseline was measured with: the place, the models and the limits.
+     * Changing any of them moves the count without the weather having moved, and
+     * that must not be announced as news.
+     */
+    private static final String BASIS_PREFIX = "basis:";
+    static final String KEY_WATCH = "watch";
+    static final String KEY_SHORES = "shores";
     static final String KEY_NOTIFY_STATE = "notifyState";
     /** The day the last summary went out, so it goes out once and not per wake-up. */
     private static final String KEY_DIGEST_DAY = "digestDay";
@@ -67,20 +69,66 @@ final class PlanWatch {
 
         try {
             JSONArray sessions = new JSONArray(raw);
-            double latitude = readDouble(prefs, WidgetData.KEY_LAT, 32.794);
-            double longitude = readDouble(prefs, WidgetData.KEY_LON, 34.9896);
+            java.util.List<String> models = models(prefs);
+            JSONObject shores = new JSONObject(prefs.getString(KEY_SHORES, "{}"));
+            java.util.Map<String, PlanForecast> forecasts = new java.util.HashMap<>();
             String today = today();
             java.util.List<String> summary = new java.util.ArrayList<>();
+            boolean complete = true;
             for (int i = 0; i < sessions.length(); i++) {
                 JSONObject session = sessions.optJSONObject(i);
-                if (session == null) continue;
-                String line = checkOne(context, prefs, session, latitude, longitude, today);
-                if (line != null) summary.add(line);
+                if (session == null || session.optString("date", "").compareTo(today) < 0) continue;
+
+                // Sessions saved before they carried a place belong to the one in use.
+                JSONObject place = session.optJSONObject("place");
+                double latitude = place == null ? readDouble(prefs, WidgetData.KEY_LAT, 32.794) : place.optDouble("latitude");
+                double longitude = place == null ? readDouble(prefs, WidgetData.KEY_LON, 34.9896) : place.optDouble("longitude");
+                String spot = String.format(java.util.Locale.US, "%.2f,%.2f", latitude, longitude);
+                boolean[] water = water(shores.optJSONObject(spot));
+                try {
+                    PlanForecast forecast = forecasts.get(spot);
+                    if (forecast == null) {
+                        forecast = PlanForecast.load(WidgetData::fetch, latitude, longitude, models, water);
+                        forecasts.put(spot, forecast);
+                    }
+                    String basis = spot + "|" + models + "|" + (water != null);
+                    String line = checkOne(context, prefs, session, forecast, basis);
+                    if (line != null) summary.add(line);
+                    else complete = false;
+                } catch (JSONException | IOException failure) {
+                    // Unreachable is not the same as unsuitable. Saying nothing
+                    // now and asking again next time beats a false alarm.
+                    Log.w(TAG, "Session check failed", failure);
+                    complete = false;
+                }
             }
-            postDigest(context, prefs, summary, today);
+            // A summary with a trip missing would read as that trip being off.
+            if (complete) postDigest(context, prefs, summary, today);
         } catch (JSONException malformed) {
             Log.w(TAG, "Session list unreadable", malformed);
         }
+    }
+
+    /** The models picked in the app, or its default when it has not said yet. */
+    private static java.util.List<String> models(SharedPreferences prefs) {
+        java.util.List<String> found = new java.util.ArrayList<>();
+        try {
+            JSONArray named = new JSONObject(prefs.getString(KEY_WATCH, "{}")).optJSONArray("models");
+            for (int i = 0; named != null && i < named.length(); i++) found.add(named.getString(i));
+        } catch (JSONException malformed) {
+            found.clear();
+        }
+        if (found.isEmpty()) found.add("ecmwf_ifs");
+        return found;
+    }
+
+    /** The coastline as the interface probed it, or null when it has not been, or there is no water. */
+    private static boolean[] water(JSONObject mask) {
+        JSONArray sectors = mask == null || !mask.optBoolean("water") ? null : mask.optJSONArray("sectors");
+        if (sectors == null || sectors.length() != PlanRules.SECTORS) return null;
+        boolean[] found = new boolean[PlanRules.SECTORS];
+        for (int i = 0; i < found.length; i++) found[i] = sectors.optBoolean(i);
+        return found;
     }
 
     /**
@@ -106,70 +154,81 @@ final class PlanWatch {
         notify(context, DIGEST_ID, title, String.join("\n", lines));
     }
 
-    /** Returns this session's line for the daily summary, or null to leave it out. */
+    /** Returns this session's line for the daily summary, or null when it could not be judged. */
     private static String checkOne(Context context, SharedPreferences prefs, JSONObject session,
-            double latitude, double longitude, String today) {
+            PlanForecast forecast, String basis) {
         String date = session.optString("date", "");
         String id = session.optString("id", date);
         JSONObject limits = session.optJSONObject("limits");
         if (date.isEmpty() || id.isEmpty() || limits == null) return null;
-        if (date.compareTo(today) < 0) return null; // The day has been and gone.
+        if (!forecast.seaKnown && PlanRules.needsSea(limits)) return null;
 
         String label = session.optString("label", "Session");
         String when = readableDate(date);
         String key = LAST_HOURS_PREFIX + id;
-        try {
-            String time = session.isNull("time") ? null : session.optString("time", null);
-            Integer hours = suitableHours(latitude, longitude, date, limits, time);
+        String time = session.isNull("time") ? null : session.optString("time", null);
 
-            if (hours == null) {
-                // No model reaches this day yet. Distinct from "nothing suits",
-                // and the difference is the whole point of the announcement below.
-                return label + " " + when + " · no forecast yet";
-            }
-
-            if (!prefs.contains(key)) {
-                prefs.edit().putInt(key, hours).apply();
-                /*
-                 * The first forecast for a day booked beyond the models' reach is
-                 * news in its own right — it is the moment the plan becomes
-                 * checkable. A session booked inside the range is not: the app
-                 * showed the count as it was saved, so repeating it would be
-                 * noise, and hadForecast is how the two are told apart.
-                 *
-                 * Otherwise this stays quiet on purpose. The count the interface
-                 * showed also applies the offshore rule, which this cannot, so
-                 * treating it as a baseline would report a change that never was.
-                 */
-                if (!session.optBoolean("hadForecast", true)) {
-                    notify(context, notificationId(id),
-                            "First forecast for " + label + " " + when,
-                            describe(hours, time) + ". Open WeatherDeck for the detail.");
-                }
-                return summaryLine(label, when, hours, time);
-            }
-
-            int lastTold = prefs.getInt(key, hours);
-            boolean gone = hours == 0 && lastTold > 0;
-            if (gone || Math.abs(hours - lastTold) >= MEANINGFUL_CHANGE) {
-                prefs.edit().putInt(key, hours).apply();
-                notifyChange(context, label, date, time, id, hours, lastTold);
-            }
-            return summaryLine(label, when, hours, time);
-        } catch (JSONException | IOException failure) {
-            Log.w(TAG, "Session check failed", failure);
-            return null;
+        java.util.List<PlanRules.Hour> hoursThen = new java.util.ArrayList<>();
+        if (time == null) {
+            hoursThen.addAll(forecast.day(date));
+        } else {
+            PlanRules.Hour named = forecast.at(date, time);
+            if (named != null) hoursThen.add(named);
         }
+        if (hoursThen.isEmpty()) {
+            // No model reaches this day yet. Distinct from "nothing suits", and
+            // never recorded as a baseline, which is what lets the first
+            // forecast be announced when the day comes into range.
+            return label + " " + when + " · no forecast yet";
+        }
+        int hours = 0;
+        for (PlanRules.Hour hour : hoursThen) if (PlanRules.failures(hour, limits).isEmpty()) hours++;
+        String reason = PlanRules.reason(hoursThen, limits);
+        if (hours == 0 && PlanRules.isMissing(reason)) {
+            // A gap in the forecast is not bad weather. The last real count
+            // stays as the baseline, so nothing is announced as a turn.
+            return label + " " + when + " · can’t be checked: " + reason;
+        }
+
+        String measured = basis + "|" + date + "|" + time + "|" + limits;
+        boolean known = prefs.contains(key);
+        if (!known || !measured.equals(prefs.getString(BASIS_PREFIX + id, null))) {
+            prefs.edit().putInt(key, hours).putString(BASIS_PREFIX + id, measured).apply();
+            /*
+             * The first forecast for a day booked beyond the models' reach is
+             * news in its own right — it is the moment the plan becomes
+             * checkable. A session booked inside the range is not: the app
+             * showed the count as it was saved, so repeating it would be noise,
+             * and hadForecast is how the two are told apart.
+             */
+            if (!known && !session.optBoolean("hadForecast", true)) {
+                notify(context, notificationId(id),
+                        "First forecast for " + label + " " + when,
+                        describe(hours, time, reason) + ". Open WeatherDeck for the detail.");
+            }
+            return summaryLine(label, when, hours, time, reason);
+        }
+
+        int lastTold = prefs.getInt(key, hours);
+        // Losing the last hour and gaining the first both change the answer, so
+        // neither has to clear the bar that filters out jitter.
+        boolean flipped = (hours == 0) != (lastTold == 0);
+        if (flipped || Math.abs(hours - lastTold) >= MEANINGFUL_CHANGE) {
+            prefs.edit().putInt(key, hours).apply();
+            notifyChange(context, label, date, time, id, hours, lastTold, reason);
+        }
+        return summaryLine(label, when, hours, time, reason);
     }
 
-    private static String summaryLine(String label, String when, int hours, String time) {
-        return label + " " + when + " · " + describe(hours, time);
+    private static String summaryLine(String label, String when, int hours, String time, String reason) {
+        return label + " " + when + " · " + describe(hours, time, reason);
     }
 
     /** With an hour named the count is 1 or 0, so it reads as a verdict, not a tally. */
-    private static String describe(int hours, String time) {
-        if (time != null) return hours > 0 ? time + " suits" : time + " does not suit";
-        return hours == 0 ? "nothing suits" : hours + " h suitable";
+    private static String describe(int hours, String time, String reason) {
+        if (hours > 0) return time != null ? time + " suits" : hours + " h suitable";
+        String verdict = time != null ? time + " does not suit" : "nothing suits";
+        return reason == null ? verdict : verdict + ": " + reason;
     }
 
     static boolean isWatching(Context context) {
@@ -213,8 +272,9 @@ final class PlanWatch {
         SharedPreferences prefs = WidgetData.prefs(context);
         SharedPreferences.Editor editor = prefs.edit();
         for (String name : prefs.getAll().keySet()) {
-            if (!name.startsWith(LAST_HOURS_PREFIX)) continue;
-            if (!keepIds.contains(name.substring(LAST_HOURS_PREFIX.length()))) editor.remove(name);
+            for (String prefix : new String[]{LAST_HOURS_PREFIX, BASIS_PREFIX}) {
+                if (name.startsWith(prefix) && !keepIds.contains(name.substring(prefix.length()))) editor.remove(name);
+            }
         }
         editor.apply();
     }
@@ -244,142 +304,6 @@ final class PlanWatch {
         }
     }
 
-    /**
-     * Hours of the day that pass the limits — or, when an hour was named, 1 or 0
-     * for that hour alone, since seven good hours are no comfort if none of them
-     * is the one you are on the water.
-     */
-    private static Integer suitableHours(double latitude, double longitude, String date, JSONObject limits, String time)
-            throws IOException, JSONException {
-        JSONObject air;
-        try {
-            air = WidgetData.fetch("https://api.open-meteo.com/v1/forecast"
-                    + "?latitude=" + latitude + "&longitude=" + longitude
-                    + "&hourly=wind_speed_10m,wind_gusts_10m,is_day"
-                    + "&start_date=" + date + "&end_date=" + date
-                    + "&timezone=auto&wind_speed_unit=kn");
-        } catch (IOException unreachable) {
-            /*
-             * A date past the models' reach is refused outright, and so is a
-             * network that is simply down. Both mean the same thing here — no
-             * answer — and neither may be recorded as a baseline, or the day
-             * would come into range with nothing to announce.
-             */
-            return null;
-        }
-        JSONObject airHourly = air.optJSONObject("hourly");
-        if (airHourly == null) return null;
-
-        JSONArray wave = null;
-        JSONArray swell = null;
-        JSONArray swellPeriod = null;
-        JSONArray windWave = null;
-        try {
-            // The same wave models the app averages, so the two counts are made
-            // of the same sea. Models outside their domain are dropped by the
-            // API rather than failing the request.
-            JSONObject sea = WidgetData.fetch("https://marine-api.open-meteo.com/v1/marine"
-                    + "?latitude=" + latitude + "&longitude=" + longitude
-                    + "&hourly=wave_height,swell_wave_height,swell_wave_period,wind_wave_height"
-                    + "&start_date=" + date + "&end_date=" + date
-                    + "&timezone=auto&models=" + WAVE_MODELS);
-            JSONObject seaHourly = sea.optJSONObject("hourly");
-            if (seaHourly != null) {
-                wave = meanSeries(seaHourly, "wave_height");
-                swell = meanSeries(seaHourly, "swell_wave_height");
-                swellPeriod = meanSeries(seaHourly, "swell_wave_period");
-                windWave = meanSeries(seaHourly, "wind_wave_height");
-            }
-        } catch (IOException | JSONException noSea) {
-            // Inland or out of marine coverage; the wave limits simply cannot bite.
-        }
-
-        JSONArray wind = airHourly.optJSONArray("wind_speed_10m");
-        JSONArray gust = airHourly.optJSONArray("wind_gusts_10m");
-        JSONArray day = airHourly.optJSONArray("is_day");
-        JSONArray stamps = airHourly.optJSONArray("time");
-        int length = wind == null ? 0 : wind.length();
-
-        int only = time == null ? -1 : indexOfHour(stamps, date, time);
-        if (time != null && only < 0) return 0;
-
-        int count = 0;
-        for (int i = 0; i < length; i++) {
-            if (only >= 0 && i != only) continue;
-            if (fits(limits, at(wind, i), at(gust, i), at(wave, i), at(day, i),
-                    at(swell, i), at(swellPeriod, i), at(windWave, i))) count++;
-        }
-        return count;
-    }
-
-    /** Open-Meteo stamps are "2026-09-04T09:00" in the location's own clock. */
-    private static int indexOfHour(JSONArray stamps, String date, String time) {
-        if (stamps == null || time.length() < 2) return -1;
-        String target = date + "T" + time.substring(0, 2) + ":00";
-        for (int i = 0; i < stamps.length(); i++) {
-            if (target.equals(stamps.optString(i, null))) return i;
-        }
-        return -1;
-    }
-
-    /**
-     * Averages the per-model series the marine API returns as wave_height_gwam,
-     * wave_height_ewam and so on, matching what the app shows. Nothing is
-     * invented: an hour no model answered for stays null.
-     *
-     * Android's JSONArray.put(double) rejects NaN and infinity rather than
-     * storing them, which is the JSONException here; the caller already handles
-     * it by leaving the plan unchecked this round rather than guessing.
-     */
-    private static JSONArray meanSeries(JSONObject hourly, String key) throws JSONException {
-        java.util.List<JSONArray> members = new java.util.ArrayList<>();
-        for (java.util.Iterator<String> names = hourly.keys(); names.hasNext(); ) {
-            String name = names.next();
-            if (!name.startsWith(key + "_")) continue;
-            JSONArray series = hourly.optJSONArray(name);
-            if (series != null) members.add(series);
-        }
-        if (members.isEmpty()) return null;
-
-        int length = 0;
-        for (JSONArray series : members) length = Math.max(length, series.length());
-        JSONArray mean = new JSONArray();
-        for (int i = 0; i < length; i++) {
-            double total = 0;
-            int seen = 0;
-            for (JSONArray series : members) {
-                Double value = at(series, i);
-                if (value == null) continue;
-                total += value;
-                seen++;
-            }
-            if (seen == 0) mean.put(JSONObject.NULL);
-            else mean.put(total / seen);
-        }
-        return mean;
-    }
-
-    private static Double at(JSONArray array, int index) {
-        if (array == null || index >= array.length() || array.isNull(index)) return null;
-        double value = array.optDouble(index, Double.NaN);
-        return Double.isNaN(value) ? null : value;
-    }
-
-    private static boolean fits(JSONObject limits, Double wind, Double gust, Double wave, Double isDay,
-            Double swell, Double swellPeriod, Double windWave) {
-        if (limits.optBoolean("daylight", false) && (isDay == null || isDay < 0.5)) return false;
-        if (limits.has("swellMin") && (swell == null || swell < limits.optDouble("swellMin"))) return false;
-        if (limits.has("swellMax") && (swell == null || swell >= limits.optDouble("swellMax"))) return false;
-        if (limits.has("swellPeriodMin") && (swellPeriod == null ? 0 : swellPeriod) < limits.optDouble("swellPeriodMin")) return false;
-        if (limits.has("windWaveMax") && (windWave == null ? 0 : windWave) >= limits.optDouble("windWaveMax")) return false;
-        if (limits.has("waveMin") && (wave == null || wave < limits.optDouble("waveMin"))) return false;
-        if (limits.has("waveMax") && (wave == null || wave >= limits.optDouble("waveMax"))) return false;
-        if (limits.has("windMin") && (wind == null || wind < limits.optDouble("windMin"))) return false;
-        if (limits.has("windMax") && (wind == null || wind > limits.optDouble("windMax"))) return false;
-        if (limits.has("gustMax") && (gust == null ? 0 : gust) >= limits.optDouble("gustMax")) return false;
-        return true;
-    }
-
     private static int notificationId(String id) {
         // One per session, so a second trip turning cannot silently replace the
         // first one's alert. Offset past the digest's own id.
@@ -401,7 +325,8 @@ final class PlanWatch {
         Intent open = new Intent(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         manager.notify(id, new Notification.Builder(context, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setColor(0xFF0F6F55)
                 .setContentTitle(title)
                 .setContentText(body)
                 // Several sessions will not fit on one line, and the summary is
@@ -414,7 +339,7 @@ final class PlanWatch {
     }
 
     private static void notifyChange(Context context, String label, String date, String time,
-            String id, int hours, int baseline) {
+            String id, int hours, int baseline, String reason) {
 
         // Which way it moved, said outright. A lock screen is read in a glance
         // and "5 h, was 7" makes you do the subtraction yourself.
@@ -429,6 +354,7 @@ final class PlanWatch {
             headline = (hours < baseline ? when + " is getting worse" : when + " is improving")
                     + " — " + hours + " h, was " + baseline;
         }
-        notify(context, notificationId(id), headline, "Open WeatherDeck for the full picture.");
+        String why = hours == 0 && reason != null ? "Because of " + reason + ". " : "";
+        notify(context, notificationId(id), headline, why + "Open WeatherDeck for the full picture.");
     }
 }

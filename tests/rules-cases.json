@@ -1,0 +1,673 @@
+[
+ {
+  "name": "calm paddle fits",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "windMax": 10,
+   "waveMax": 0.6
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": []
+ },
+ {
+  "name": "wind exactly on the limit still fits",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "windMax": 10,
+   "waveMax": 0.6
+  },
+  "at": {
+   "wind": 10,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": []
+ },
+ {
+  "name": "wind just over does not",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "windMax": 10,
+   "waveMax": 0.6
+  },
+  "at": {
+   "wind": 10.1,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "wind"
+  ]
+ },
+ {
+  "name": "sea exactly on the limit does not fit",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "windMax": 10,
+   "waveMax": 0.6
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.6,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "sea"
+  ]
+ },
+ {
+  "name": "offshore wind rules out a paddle",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "windMax": 10,
+   "waveMax": 0.6
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": true,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "offshore"
+  ]
+ },
+ {
+  "name": "a yacht is not bound by offshore wind",
+  "limits": {
+   "waveMax": 0.7,
+   "windMin": 6,
+   "windMax": 14,
+   "gustMax": 24
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": true,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": []
+ },
+ {
+  "name": "a yacht is not bound by daylight",
+  "limits": {
+   "waveMax": 0.7,
+   "windMin": 6,
+   "windMax": 14,
+   "gustMax": 24
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": false,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": []
+ },
+ {
+  "name": "night, windy and offshore, in order",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "windMax": 10,
+   "waveMax": 0.6
+  },
+  "at": {
+   "wind": 20,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": true,
+   "daylight": false,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "dark",
+   "offshore",
+   "wind"
+  ]
+ },
+ {
+  "name": "missing wind is not calm wind",
+  "limits": {
+   "waveMax": 0.7,
+   "windMin": 6,
+   "windMax": 14,
+   "gustMax": 24
+  },
+  "at": {
+   "wind": null,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "no-wind-data"
+  ]
+ },
+ {
+  "name": "missing sea is not flat sea",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "windMax": 10,
+   "waveMax": 0.6
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": null,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "no-sea-data"
+  ]
+ },
+ {
+  "name": "too little wind to sail",
+  "limits": {
+   "waveMax": 0.7,
+   "windMin": 6,
+   "windMax": 14,
+   "gustMax": 24
+  },
+  "at": {
+   "wind": 3,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "calm"
+  ]
+ },
+ {
+  "name": "gusts at the limit",
+  "limits": {
+   "waveMax": 0.7,
+   "windMin": 6,
+   "windMax": 14,
+   "gustMax": 24
+  },
+  "at": {
+   "wind": 8,
+   "gust": 24,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "gust"
+  ]
+ },
+ {
+  "name": "unpublished gusts do not reject",
+  "limits": {
+   "waveMax": 0.7,
+   "windMin": 6,
+   "windMax": 14,
+   "gustMax": 24
+  },
+  "at": {
+   "wind": 8,
+   "gust": null,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": []
+ },
+ {
+  "name": "clean swell",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "swellMin": 0.6,
+   "swellMax": 1.51,
+   "swellPeriodMin": 6,
+   "windWaveMax": 0.4,
+   "windMax": 12
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": []
+ },
+ {
+  "name": "short swell",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "swellMin": 0.6,
+   "swellMax": 1.51,
+   "swellPeriodMin": 6,
+   "windWaveMax": 0.4,
+   "windMax": 12
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 5,
+   "windWave": 0.2
+  },
+  "fails": [
+   "short-swell"
+  ]
+ },
+ {
+  "name": "missing swell period",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "swellMin": 0.6,
+   "swellMax": 1.51,
+   "swellPeriodMin": 6,
+   "windWaveMax": 0.4,
+   "windMax": 12
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": null,
+   "windWave": 0.2
+  },
+  "fails": [
+   "no-period-data"
+  ]
+ },
+ {
+  "name": "missing swell",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "swellMin": 0.6,
+   "swellMax": 1.51,
+   "swellPeriodMin": 6,
+   "windWaveMax": 0.4,
+   "windMax": 12
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": null,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "no-swell-data"
+  ]
+ },
+ {
+  "name": "swell under and over",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "swellMin": 0.6,
+   "swellMax": 1.51,
+   "swellPeriodMin": 6,
+   "windWaveMax": 0.4,
+   "windMax": 12
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.3,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "no-swell"
+  ]
+ },
+ {
+  "name": "swell too big",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "swellMin": 0.6,
+   "swellMax": 1.51,
+   "swellPeriodMin": 6,
+   "windWaveMax": 0.4,
+   "windMax": 12
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 1.6,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "swell"
+  ]
+ },
+ {
+  "name": "chop on top of the swell",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "swellMin": 0.6,
+   "swellMax": 1.51,
+   "swellPeriodMin": 6,
+   "windWaveMax": 0.4,
+   "windMax": 12
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.4
+  },
+  "fails": [
+   "chop"
+  ]
+ },
+ {
+  "name": "unpublished chop does not reject",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "swellMin": 0.6,
+   "swellMax": 1.51,
+   "swellPeriodMin": 6,
+   "windWaveMax": 0.4,
+   "windMax": 12
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": null
+  },
+  "fails": []
+ },
+ {
+  "name": "warm enough",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "waveMax": 0.5,
+   "windMax": 15,
+   "waterMin": 22
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 22,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": []
+ },
+ {
+  "name": "cold water",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "waveMax": 0.5,
+   "windMax": 15,
+   "waterMin": 22
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 21.9,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "cold"
+  ]
+ },
+ {
+  "name": "missing water temperature",
+  "limits": {
+   "daylight": true,
+   "noOffshore": true,
+   "waveMax": 0.5,
+   "windMax": 15,
+   "waterMin": 22
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": null,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "no-water-data"
+  ]
+ },
+ {
+  "name": "wave period too short",
+  "limits": {
+   "periodMin": 6
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "short-period"
+  ]
+ },
+ {
+  "name": "wave period missing",
+  "limits": {
+   "periodMin": 6
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": null,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "no-period-data"
+  ]
+ },
+ {
+  "name": "wave period long enough",
+  "limits": {
+   "periodMin": 5
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": []
+ },
+ {
+  "name": "sea too flat",
+  "limits": {
+   "waveMin": 0.5
+  },
+  "at": {
+   "wind": 8,
+   "gust": 12,
+   "wave": 0.4,
+   "period": 5,
+   "offshore": false,
+   "daylight": true,
+   "water": 23,
+   "swell": 0.8,
+   "swellPeriod": 7,
+   "windWave": 0.2
+  },
+  "fails": [
+   "flat"
+  ]
+ }
+]

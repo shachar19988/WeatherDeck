@@ -10,6 +10,7 @@ import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.View;
 import android.widget.RemoteViews;
 import java.text.DateFormat;
 import java.util.Date;
@@ -18,8 +19,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * The 2x2 home-screen widget: today's temperature, wind and wave ranges over a
- * scene coloured by how much wind the day holds.
+ * The home-screen widget: today's temperature, wind and wave ranges over a scene
+ * coloured by how much wind the day holds, with the wind hour by hour along the
+ * bottom, or as a chart once the widget is wide enough for one.
  *
  * Deliberately static. A widget that animates has to be redrawn to move, and
  * paying battery for motion nobody is watching is a bad trade — the colour does
@@ -35,7 +37,9 @@ public class WidgetProvider extends AppWidgetProvider {
     private static final String TAG = "WeatherDeckWidget";
     private static final ExecutorService WORKERS = Executors.newSingleThreadExecutor();
     private static final long STALE_AFTER_MS = 6L * 60L * 60L * 1000L;
-    private static final int FALLBACK_DP = 110;
+    private static final int FALLBACK_DP = 150;
+    /** From here up there is room for the day's chart beside the readings. */
+    static final int WIDE_DP = 250;
 
     @Override
     public void onUpdate(Context context, AppWidgetManager manager, int[] widgetIds) {
@@ -89,10 +93,9 @@ public class WidgetProvider extends AppWidgetProvider {
         WidgetData data = WidgetData.load(context);
         for (int widgetId : widgetIds) {
             try {
-                int dp = widgetDp(manager, widgetId);
+                int[] dp = widgetDp(manager, widgetId);
                 float density = context.getResources().getDisplayMetrics().density;
-                int sceneSize = WidgetRenderer.clampSize(Math.round(dp * density));
-                manager.updateAppWidget(widgetId, build(context, data, sceneSize, dp / (float) FALLBACK_DP));
+                manager.updateAppWidget(widgetId, build(context, data, dp[0], dp[1], density));
             } catch (Throwable failure) {
                 Log.w(TAG, "Widget render failed", failure);
             }
@@ -100,29 +103,29 @@ public class WidgetProvider extends AppWidgetProvider {
     }
 
     /**
-     * The widget's own size in dp. Used both to draw the scene at its real pixel
-     * size, rather than drawing small and letting the launcher stretch it, and to
-     * scale the type so a resized widget stays readable instead of keeping the
-     * text it had at 2x2.
+     * The widget's own width and height in dp, upright: launchers report the
+     * portrait size as the smallest width and the largest height. Drawing at the
+     * real shape is what keeps the art and the hour marks from being cropped.
      */
-    private static int widgetDp(AppWidgetManager manager, int widgetId) {
+    private static int[] widgetDp(AppWidgetManager manager, int widgetId) {
+        int width = 0;
+        int height = 0;
         try {
             Bundle options = manager.getAppWidgetOptions(widgetId);
             if (options != null) {
-                int width = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0);
-                int height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0);
-                return Math.max(Math.max(width, height), FALLBACK_DP);
+                width = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0);
+                height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0);
             }
         } catch (Throwable ignored) {
             // Some launchers hand back nothing useful; the fallback covers a 2x2.
         }
-        return FALLBACK_DP;
+        return new int[]{width > 0 ? width : FALLBACK_DP, height > 0 ? height : FALLBACK_DP};
     }
 
-    private static RemoteViews build(Context context, WidgetData data, int sceneSize, float typeScale) {
+    static RemoteViews build(Context context, WidgetData data, int width, int height, float density) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget);
         try {
-            Bitmap scene = WidgetRenderer.scene(data, sceneSize);
+            Bitmap scene = WidgetRenderer.scene(data, width, height, density, System.currentTimeMillis());
             views.setImageViewBitmap(R.id.widget_scene, scene);
         } catch (Throwable failure) {
             // The layout's own background keeps the widget legible without art.
@@ -135,12 +138,21 @@ public class WidgetProvider extends AppWidgetProvider {
         views.setTextViewText(R.id.widget_sea, seaLine(data));
         views.setTextViewText(R.id.widget_updated, updatedLabel(data));
 
-        float scale = Math.max(0.9f, Math.min(1.8f, typeScale));
-        setSize(views, R.id.widget_place, 13f * scale);
-        setSize(views, R.id.widget_temp, 34f * scale);
-        setSize(views, R.id.widget_wind, 14f * scale);
+        // Type follows the tighter side, so a wide, short widget does not push
+        // its own last line off the bottom.
+        float scale = Math.max(0.78f, Math.min(1.45f, Math.min(width / 150f, height / 158f)));
+        setSize(views, R.id.widget_place, 14f * scale);
+        setSize(views, R.id.widget_temp, (height < 135 ? 31f : 36f) * scale);
+        setSize(views, R.id.widget_wind, 16f * scale);
         setSize(views, R.id.widget_sea, 14f * scale);
-        setSize(views, R.id.widget_updated, 11f * scale);
+        setSize(views, R.id.widget_updated, 12f * scale);
+        // A long name stops before the sun, and a short widget starts higher.
+        int side = Math.round(14 * density);
+        int beforeSun = Math.round((width >= WIDE_DP ? width * 0.62f : 46) * density);
+        views.setViewPadding(R.id.widget_place, side, Math.round((height < 135 ? 8 : 12) * density), beforeSun, 0);
+        // The time gives way first when space is short, unless it is a warning.
+        boolean roomForTime = height >= 135 || stale(data);
+        views.setViewVisibility(R.id.widget_updated, roomForTime ? View.VISIBLE : View.GONE);
 
         Intent open = new Intent(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -169,21 +181,31 @@ public class WidgetProvider extends AppWidgetProvider {
 
     private static String seaLine(WidgetData data) {
         String wave = range(data.waveLow, data.waveHigh, " m", 1);
-        return "—".equals(wave) ? "No sea data here" : "Sea " + wave;
+        return "—".equals(wave) ? "No sea data" : "Sea " + wave;
     }
 
     /** Missing readings stay missing — the widget never invents a number. */
     private static String range(double low, double high, String unit, int decimals) {
         if (!WidgetData.has(low) || !WidgetData.has(high)) return "—";
-        String from = String.format(Locale.US, "%." + decimals + "f", low);
-        String to = String.format(Locale.US, "%." + decimals + "f", high);
-        return from.equals(to) ? from + unit : from + "-" + to + unit;
+        String from = number(low, decimals);
+        String to = number(high, decimals);
+        return from.equals(to) ? from + unit : from + "–" + to + unit;
+    }
+
+    /** A true minus sign, so "−3–2°" cannot be read as one long dash. */
+    private static String number(double value, int decimals) {
+        String text = String.format(Locale.US, "%." + decimals + "f", value);
+        if (text.matches("-0(\\.0+)?")) return text.substring(1);
+        return text.replace('-', '\u2212');
+    }
+
+    static boolean stale(WidgetData data) {
+        return data.updatedAt <= 0L || System.currentTimeMillis() - data.updatedAt > STALE_AFTER_MS;
     }
 
     private static String updatedLabel(WidgetData data) {
-        if (data.updatedAt <= 0L) return "No reading yet — tap to open";
+        if (data.updatedAt <= 0L) return "Tap to load";
         String time = DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(data.updatedAt));
-        boolean stale = System.currentTimeMillis() - data.updatedAt > STALE_AFTER_MS;
-        return (stale ? "Last reading " : "Updated ") + time;
+        return stale(data) ? "Old, from " + time : "At " + time;
     }
 }

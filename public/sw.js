@@ -1,4 +1,4 @@
-const CACHE = 'weatherdeck-shell-v2';
+const CACHE = 'weatherdeck-shell-v3';
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg'];
 
 // addAll() rejects the whole install if a single entry is missing, so each

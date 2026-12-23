@@ -12,8 +12,8 @@ android {
         applicationId 'com.weatherdeck.personal'
         minSdk 26
         targetSdk 36
-        versionCode 11
-        versionName '1.6.0'
+        versionCode 12
+        versionName '1.7.0'
     }
 
     compileOptions {
@@ -24,6 +24,8 @@ android {
     // The web build output is packaged verbatim and served from a private
     // https origin by MainActivity.
     sourceSets { main { assets.srcDirs = ['../../dist'] } }
+
+    testOptions { unitTests { includeAndroidResources = true } }
 
     signingConfigs {
         release {
@@ -43,6 +45,12 @@ android {
             if (releaseKeystore) signingConfig signingConfigs.release
         }
     }
+}
+
+// Tests only. The app itself still ships with no runtime dependencies.
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16'
 }
 
 // Failing here beats shipping an APK whose assets folder has no interface in it.

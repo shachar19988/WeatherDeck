@@ -45,9 +45,10 @@ they earn their place.
 ### Activity profiles
 
 The same forecast answers a different question for each thing you might do with
-it: 12 kt is a good afternoon on a yacht and the end of a paddle. Picking SUP,
-SUP surf or sailing marks the hours that suit it, counts them on each day chip,
-and names the longest run from now on — because the question is rarely "is 14:00
+it: 12 kt is a good afternoon on a yacht and the end of a paddle. Picking one
+marks the hours that suit it, counts them on each day chip,
+and names the longest runs from now on, each with the readings and limits behind
+it, what ends it and whether the models agree — because the question is rarely "is 14:00
 any good" and almost always "when can I go".
 
 Each profile shows its own thresholds on its chip. They are guesses about someone
@@ -84,7 +85,9 @@ scene coloured by how much wind the day holds.
 It is deliberately static. A widget that animates has to be redrawn to move, and
 paying battery for motion nobody is watching is a bad trade — the colour does the
 work instead. The palette follows the same wind bands as the forecast table, so
-the widget answers "can I go out today" before any number is read.
+the widget answers "can I go out today" before any number is read. A strip along
+the bottom is the wind hour by hour with a mark at now, and on a wide widget it
+becomes a bar chart.
 
 The scene is drawn on a `Canvas` at the widget's real pixel size, read from
 `getAppWidgetOptions()` and multiplied by the display density, in `ARGB_8888`.

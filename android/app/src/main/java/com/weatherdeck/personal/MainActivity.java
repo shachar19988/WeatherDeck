@@ -1,6 +1,7 @@
 package com.weatherdeck.personal;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -77,6 +78,10 @@ public class MainActivity extends Activity {
         webView.setVisibility(View.INVISIBLE);
         root.addView(webView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
+        }
         keepClearOfSystemBars(root);
 
         if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
@@ -323,6 +328,7 @@ public class MainActivity extends Activity {
     private void syncPlan() {
         if (webView == null) return;
         reportNotificationState();
+        syncWatchSettings();
         webView.evaluateJavascript("localStorage.getItem('weatherdeck:events')", value -> {
             String stored = unwrap(value);
             SharedPreferences prefs = WidgetData.prefs(this);
@@ -343,6 +349,25 @@ public class MainActivity extends Activity {
             PlanWatch.reset(this, idsIn(stored));
             requestNotificationPermission();
         });
+    }
+
+    /**
+     * What the planner judges with besides the thresholds: which models, and
+     * where the open water lies around each spot. Copied out so the background
+     * check can rule out offshore wind the way the screen does.
+     */
+    private void syncWatchSettings() {
+        webView.evaluateJavascript("localStorage.getItem('weatherdeck:watch')", value -> keep(PlanWatch.KEY_WATCH, unwrap(value)));
+        webView.evaluateJavascript(
+                "(function(){var found={},prefix='weatherdeck:shore:';"
+                        + "for(var i=0;i<localStorage.length;i++){var key=localStorage.key(i);"
+                        + "if(key.indexOf(prefix)===0){try{found[key.slice(prefix.length)]=JSON.parse(localStorage.getItem(key))}catch(e){}}}"
+                        + "return JSON.stringify(found)})()",
+                value -> keep(PlanWatch.KEY_SHORES, unwrap(value)));
+    }
+
+    private void keep(String key, String value) {
+        if (value != null) WidgetData.prefs(this).edit().putString(key, value).apply();
     }
 
     private static java.util.Set<String> idsIn(String sessions) {
@@ -442,10 +467,29 @@ public class MainActivity extends Activity {
         if (webView != null) webView.setVisibility(View.INVISIBLE);
     }
 
+    /**
+     * Back closes an open sheet, then returns to the forecast, then leaves. The
+     * page is asked first, through an event it cancels when it had something to
+     * close, so this needs no JavaScript interface either.
+     */
+    private void goBack() {
+        if (webView == null || webView.getVisibility() != View.VISIBLE) {
+            moveTaskToBack(true);
+            return;
+        }
+        webView.evaluateJavascript(
+                "!window.dispatchEvent(new CustomEvent('weatherdeck:back',{cancelable:true}))",
+                handled -> {
+                    if (!"true".equals(handled)) moveTaskToBack(true);
+                });
+    }
+
+    /** Up to Android 15. From 16 the system calls the callback registered in onCreate instead. */
+    @SuppressLint("GestureBackNavigation")
+    @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) webView.goBack();
-        else super.onBackPressed();
+        goBack();
     }
 
     @Override

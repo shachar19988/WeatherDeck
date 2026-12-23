@@ -1,0 +1,169 @@
+[
+ {
+  "name": "west coast, wind off the sea",
+  "water": [
+   true,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "windFrom": 270,
+  "offshore": false
+ },
+ {
+  "name": "west coast, wind off the land",
+  "water": [
+   true,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "windFrom": 90,
+  "offshore": true
+ },
+ {
+  "name": "from the land to the south, out over the open north",
+  "water": [
+   true,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "windFrom": 180,
+  "offshore": true
+ },
+ {
+  "name": "just off a sector boundary",
+  "water": [
+   true,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "windFrom": 101.25,
+  "offshore": true
+ },
+ {
+  "name": "wraps past north",
+  "water": [
+   true,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "windFrom": 450,
+  "offshore": true
+ },
+ {
+  "name": "no reading",
+  "water": [
+   true,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "windFrom": null,
+  "offshore": false
+ },
+ {
+  "name": "a lone rock is not a shore",
+  "water": [
+   true,
+   true,
+   true,
+   true,
+   false,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "windFrom": 90,
+  "offshore": false
+ },
+ {
+  "name": "no coastline known",
+  "water": null,
+  "windFrom": 90,
+  "offshore": false
+ }
+]

@@ -1,5 +1,6 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
 
 /**
  * Which build you are looking at, shown in Preferences.
@@ -9,17 +10,20 @@ import { defineConfig } from 'vite';
  * from the outside, and the wrong one gets debugged.
  */
 function buildStamp() {
-  try {
-    // On a pull_request run the checkout is GitHub's generated merge commit,
-    // whose hash exists nowhere else — reporting it would name a build that
-    // cannot be looked up. Its second parent is the branch head, which can.
-    return execSync('git rev-parse --short "HEAD^2" 2>/dev/null || git rev-parse --short HEAD',
-      { encoding: 'utf8' }).trim();
-  } catch {
-    return 'unknown';
+  // On a pull_request run the checkout is GitHub's generated merge commit,
+  // whose hash exists nowhere else — reporting it would name a build that
+  // cannot be looked up. Its second parent is the branch head, which can.
+  for (const revision of ['HEAD^2', 'HEAD']) {
+    try {
+      // No shell, so this works the same on Windows, where /dev/null is not a file.
+      return execFileSync('git', ['rev-parse', '--short', '--verify', revision],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch {
+      // Not a merge commit, or no git here: try the next one.
+    }
   }
+  return 'unknown';
 }
-import react from '@vitejs/plugin-react';
 
 // Absolute base: the Android wrapper serves dist/ over its own https origin
 // (see MainActivity), so root-relative URLs resolve there exactly as on the web
