@@ -2019,7 +2019,7 @@ export default function WeatherApp() {
                 return (
                   <button type="button" className="window-card" key={spell.start} onClick={() => jumpToWindow(spell)}>
                     <span className="window-top">
-                      <strong>{date ? `${dayLabel(date).dow} ` : ''}{formatHour(times?.[spell.start])}–{closingHour(times?.[spell.end])}</strong>
+                      <strong>{date ? `${dayLabel(date).dow} ${dayLabel(date).date} · ` : ''}{formatHour(times?.[spell.start])}–{closingHour(times?.[spell.end])}</strong>
                       <b>{spell.hours} h</b>
                       {isPick && <i>{profile.pick.label}</i>}
                     </span>

@@ -108,8 +108,8 @@ b,strong{font-weight:600}
 .window-list{display:grid;gap:8px;margin-top:12px}
 .window-card{width:100%;padding:13px 15px;border-radius:16px;background:var(--mint-wash)}
 .window-card:active{background:#174639}
-.window-top{display:flex;align-items:baseline;gap:9px}
-.window-top strong{font-size:19px}
+.window-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 9px}
+.window-top strong{font-size:18px;white-space:nowrap}
 .window-top b{color:var(--mint);font-size:16px}
 .window-top i{margin-left:auto;font-size:13px;font-weight:600;color:var(--mint)}
 .window-why{display:flex;flex-wrap:wrap;gap:1px 14px;margin-top:3px;font-size:14px;color:#d8ebe6}
