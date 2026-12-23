@@ -2015,11 +2015,13 @@ export default function WeatherApp() {
                 const theirs = rival ? profile.pick.of(rival) : null;
                 const isPick = mine !== null && theirs !== null
                   && (profile.pick.best === 'low' ? mine < theirs : mine > theirs);
+                // A window through the night says which day it ends on.
+                const lastDay = times?.[spell.end]?.slice(0, 10);
                 const span = Array.from({ length: spell.end - spell.start + 1 }, (_, step) => spell.start + step);
                 return (
                   <button type="button" className="window-card" key={spell.start} onClick={() => jumpToWindow(spell)}>
                     <span className="window-top">
-                      <strong>{date ? `${dayLabel(date).dow} ${dayLabel(date).date} · ` : ''}{formatHour(times?.[spell.start])}–{closingHour(times?.[spell.end])}</strong>
+                      <strong>{date ? `${dayLabel(date).dow} ${dayLabel(date).date} · ` : ''}{formatHour(times?.[spell.start])}{lastDay && lastDay !== date ? ` – ${dayLabel(lastDay).dow} ` : '–'}{closingHour(times?.[spell.end])}</strong>
                       <b>{spell.hours} h</b>
                       {isPick && <i>{profile.pick.label}</i>}
                     </span>
